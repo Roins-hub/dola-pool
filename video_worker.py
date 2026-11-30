@@ -102,11 +102,22 @@ async ({conversationId, msToken, fp}) => {
       ...(Array.isArray(msg.content_block) ? msg.content_block : []),
       ...(Array.isArray(legacy) ? legacy : []),
     ];
+    // content_block and content often repeat the same attachment block: count each file once.
+    const seenFiles = new Set();
     let hasText = false;
     for (const block of content) {
       if (!block || typeof block !== 'object') continue;
       // 10052 = 我们上传的图片附件（UI 先单独发一条附件消息，再发文字）
-      if (userType === 1 && Number(block.block_type) === 10052) userAttachments += 1;
+      if (userType === 1 && Number(block.block_type) === 10052) {
+        const listed = (((block.content || {}).attachment_block) || {}).attachments;
+        const files = Array.isArray(listed) && listed.length ? listed : [block];
+        files.forEach((file, i) => {
+          const own = file && file !== block && (file.identifier || ((file.image || {}).uri));
+          const key = own || (block.block_id ? `${block.block_id}#${i}` : '');
+          if (!key) { userAttachments += 1; return; }      // nothing to match a repeat against
+          if (!seenFiles.has(key)) { seenFiles.add(key); userAttachments += 1; }
+        });
+      }
       const text = (((block.content || {}).text_block) || {}).text || "";
       if (typeof text === 'string' && text.trim()) {
         hasText = true;

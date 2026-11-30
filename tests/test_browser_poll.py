@@ -134,3 +134,19 @@ def test_video_gen_clarifying_flags_and_attachment_count():
     ])
     assert accepted['anyVideoGen'] is True and accepted['latestAssistant']['videoGen'] is True
     assert accepted['userAttachments'] == 0
+
+
+def test_attachment_repeated_in_content_and_content_block_counts_once():
+    """2026-11-29 video_5bbc805c：同一张图在 content_block 和旧字段 content 各出现一次，被数成 2 张，
+    AI 代答于是回「使用已上传的两张参考图」，dola 说只收到一张，任务被判缺图结束。"""
+    image = {'block_type': 10052, 'block_id': 'b1', 'content': {'attachment_block': {'attachments': [
+        {'type': 1, 'identifier': 'f1', 'image': {'uri': 'tos/one.png'}}]}}}
+    result = poll_messages([
+        {'user_type': 1, 'index_in_conv': 1, 'content_block': [image], 'content': json.dumps([image])},
+        {'user_type': 1, 'index_in_conv': 2, 'content_block': [text_block('笑起来')]},
+    ])
+    assert result['userAttachments'] == 1
+    two = {'block_type': 10052, 'block_id': 'b2', 'content': {'attachment_block': {'attachments': [
+        {'identifier': 'f1'}, {'identifier': 'f2'}]}}}
+    both = poll_messages([{'user_type': 1, 'index_in_conv': 1, 'content_block': [two], 'content': [two]}])
+    assert both['userAttachments'] == 2
