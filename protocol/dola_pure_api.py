@@ -1408,7 +1408,9 @@ def upload_image(session: requests.Session, ctx: dict[str, str], bh: dict[str, s
     plugin = (result.get("PluginResult") or [{}])[0]
     committed_uri = plugin.get("ImageUri") or plugin.get("SourceUri") or store_uri
     log("   OK")
-    return {"name": img.name, "uri": committed_uri, "width": int(plugin.get("ImageWidth") or width), "height": int(plugin.get("ImageHeight") or height), "format": str(plugin.get("ImageFormat") or fmt)}
+    return {"name": img.name, "uri": committed_uri, "width": int(plugin.get("ImageWidth") or width), "height": int(plugin.get("ImageHeight") or height), "format": str(plugin.get("ImageFormat") or fmt),
+            "md5": str(plugin.get("ImageMd5") or hashlib.md5(img_bytes).hexdigest()), "size": int(plugin.get("ImageSize") or len(img_bytes)),
+            "ext": ext.lstrip("."), "identifier": str(uuid.uuid1())}
 
 
 def file_md5(path: Path) -> str:
@@ -1680,14 +1682,59 @@ def pre_handle_audio_attachments(
     return warnings, current_pre_generate_id
 
 
+def pre_handle_image_attachments(
+    session: requests.Session,
+    ctx: dict[str, str],
+    images: list[dict[str, Any]],
+    *,
+    conversation_id: str = "",
+    section_id: str = "",
+    local_message_id: str = "",
+) -> list[str]:
+    """豆包网页传完图会先登记附件（pre_handle_v2*），identifier 与随后消息里的附件一致。
+
+    不登记的图会进会话，但创作智能体取图时报「图1资源已失效」。登记失败只记警告，不拦提交。
+    """
+    warnings: list[str] = []
+    for image in images:
+        uri = image.get("uri") or ""
+        if not uri or uri.startswith("data:"):
+            continue
+        image.setdefault("identifier", str(uuid.uuid1()))
+        file_entry: dict[str, Any] = {"file_name": image.get("name") or "", "key": uri, "file_type": 2, "image": {"key": uri}}
+        if image.get("md5"):
+            file_entry["md5"] = image["md5"]
+        if image.get("size"):
+            file_entry["size"] = int(image["size"])
+        entity = {"entity_type": 2, "entity_content": {"file": file_entry, "image": {"key": uri}},
+                  "identifier": image["identifier"]}
+        if conversation_id and section_id:
+            endpoint = "/alice/message/pre_handle_v2"
+            body: dict[str, Any] = {"uplink_entity": entity, "conversation_id": conversation_id, "bot_id": BOT_ID,
+                                    "section_id": section_id, "local_message_id": local_message_id}
+        else:
+            endpoint = "/alice/message/pre_handle_v2_without_conv"
+            body = {"uplink_entity": entity, "bot_id": BOT_ID, "local_message_id": local_message_id}
+        try:
+            dola_api_post_json(session, ctx, endpoint, body, label=endpoint,
+                               referer=f"{BASE}/chat/{conversation_id or ''}")
+            log(f"Registered image attachment: {image.get('name')}")
+        except Exception as exc:  # noqa: BLE001
+            warning = f"{image.get('name')}: {endpoint} failed: {str(exc).replace(chr(10), ' ')[:300]}"
+            warnings.append(warning)
+            log(f"WARNING: {warning}")
+    return warnings
+
+
 def build_attachment(image: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": 1,
-        "identifier": str(uuid.uuid1()),
+        "identifier": image.get("identifier") or str(uuid.uuid1()),
         "image": {
             "name": image["name"],
             "uri": image["uri"],
-            "image_ori": {"url": "", "width": image["width"], "height": image["height"], "format": "", "url_formats": {}},
+            "image_ori": {"url": "", "width": image["width"], "height": image["height"],
+                          "format": image.get("ext", "") if SITE == "doubao" else "", "url_formats": {}},
         },
         "parse_state": 0,
         "review_state": 1,
@@ -1915,10 +1962,19 @@ def build_payload(
     if SITE == "doubao" and video_ability:
         # Current Doubao web clients set these to route normal chat-mode video
         # requests to Agent-Creation instead of the plain assistant.
+        # 2026-12-01 网页首轮：collect_id 与 ext.collection_id 同值，另带下列字段（照抄网页）。
         option.update({
             "conversation_mode": 1,
             "support_lazy_fetch_stream": True,
-            "collect_id": "",
+            "is_from_click_softlink": False,
+            "general_task_param": {"server_do_compare": True},
+            "queue_client_state": {"queue_enabled": True, "queue_is_empty": True, "queue_submit_mode": 2},
+            "related_deleted_message_ids": {},
+            "connector_info_list": [],
+            "model_config": {"model_item_key": "", "model_extra_params": {}},
+            "aggregate_params": {"mention_skill_list": "[]", "mention_plugin_list": "[]", "mention_ext": "[{}]",
+                                 "conversation_mode": "1", "mode_id": "", "model_item_key": "", "agent_mode": "",
+                                 "reasoning_effort": "", "provider_id": ""},
         })
     option.update({
             "regen_query_id": [], "edit_query_id": [],
@@ -1944,7 +2000,6 @@ def build_payload(
             ext.update({
                 "general_task_param": compact_json({"server_do_compare": True}),
                 "is_finish": "1",
-                "collection_id": "",
             })
         if len(images) > 1:
             ext["multi_image_count"] = str(len(images))
@@ -2357,9 +2412,14 @@ def submit_chat_completion(
     local_message_id = str(uuid.uuid1())
     pre_handle_warnings: list[str] = []
     pre_generate_id = ""
+    if SITE == "doubao" and images:
+        log("   pre_handle image attachments")
+        pre_handle_warnings.extend(pre_handle_image_attachments(
+            session, ctx, images, conversation_id=conversation_id, section_id=section_id,
+            local_message_id=local_message_id))
     if audios:
         log("   pre_handle audio attachments")
-        pre_handle_warnings, pre_generate_id = pre_handle_audio_attachments(
+        audio_warnings, pre_generate_id = pre_handle_audio_attachments(
             session,
             ctx,
             bh,
@@ -2368,6 +2428,7 @@ def submit_chat_completion(
             section_id=section_id,
             local_message_id=local_message_id,
         )
+        pre_handle_warnings.extend(audio_warnings)
 
     payload, local_ref, local_message_id = build_payload(
         images,

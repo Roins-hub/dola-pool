@@ -42,9 +42,12 @@ def test_doubao_native_video_payload_includes_current_web_creation_routing_field
     assert payload['option']['conversation_mode'] == 1
     assert payload['option']['is_old_user'] is True
     assert payload['option']['support_lazy_fetch_stream'] is True
-    assert payload['option']['collect_id'] == ''
+    assert payload['option']['collect_id'] and payload['option']['collect_id'] == payload['ext']['collection_id']
+    assert payload['option']['general_task_param'] == {'server_do_compare': True}
+    assert payload['option']['queue_client_state']['queue_submit_mode'] == 2
+    assert payload['option']['aggregate_params']['conversation_mode'] == '1'
     assert json.loads(payload['ext']['general_task_param']) == {'server_do_compare': True}
-    assert payload['ext']['is_finish'] == '1' and payload['ext']['collection_id'] == ''
+    assert payload['ext']['is_finish'] == '1'
     ability = json.loads(payload['chat_ability']['ability_param'])
     assert ability['model'] == 'seedance_v2.0' and ability['duration'] == 10
     assert ability['ratio'] == 'auto' and ability['resolution'] == '720p'
@@ -178,3 +181,52 @@ def test_corrupted_client_prompt_is_rejected_before_any_task_or_account_access(p
 def test_valid_prompts_and_normal_questions_keep_their_text(prompt):
     import server
     assert server._check_prompt_encoding(prompt) is None
+
+
+def test_doubao_images_are_registered_like_the_web_before_the_first_turn(monkeypatch):
+    from protocol import doubao_site
+
+    dp = doubao_site.load()
+    calls = []
+    monkeypatch.setattr(dp, 'dola_api_post_json', lambda _s, _c, endpoint, body, **_k: calls.append((endpoint, body)) or {'code': 0})
+    image = {'name': 'a.jpg', 'uri': 'tos-cn-i-a9rns2rl98/x.jpg', 'width': 940, 'height': 940,
+             'md5': 'm', 'size': 46597, 'ext': 'jpg', 'identifier': 'id-1'}
+    assert dp.pre_handle_image_attachments(None, {}, [image], local_message_id='msg-1') == []
+    endpoint, body = calls[0]
+    assert endpoint == '/alice/message/pre_handle_v2_without_conv'
+    assert body['local_message_id'] == 'msg-1' and body['uplink_entity']['identifier'] == 'id-1'
+    entity = body['uplink_entity']
+    assert entity['entity_type'] == 2 and entity['entity_content']['image'] == {'key': image['uri']}
+    assert entity['entity_content']['file'] == {'file_name': 'a.jpg', 'key': image['uri'], 'file_type': 2,
+                                                'image': {'key': image['uri']}, 'md5': 'm', 'size': 46597}
+    # the attachment in the message carries the same identifier, and the web's file format
+    payload, _, msg_id = dp.build_payload([image], '猫咪笑起来', {'fp': 't'}, 5, 'seedance_v2.0_mini', 'auto',
+                                          local_message_id='msg-1')
+    attachment = payload['messages'][0]['content_block'][0]['content']['attachment_block']['attachments'][0]
+    assert msg_id == 'msg-1' and payload['messages'][0]['local_message_id'] == 'msg-1'
+    assert attachment['identifier'] == 'id-1' and attachment['image']['image_ori']['format'] == 'jpg'
+    # in an existing conversation the web uses pre_handle_v2 with the conversation ids
+    calls.clear()
+    dp.pre_handle_image_attachments(None, {}, [image], conversation_id='c', section_id='s', local_message_id='m2')
+    assert calls[0][0] == '/alice/message/pre_handle_v2'
+    assert calls[0][1]['conversation_id'] == 'c' and calls[0][1]['section_id'] == 's'
+
+
+def test_doubao_image_registration_failure_is_only_a_warning(monkeypatch):
+    from protocol import doubao_site
+
+    dp = doubao_site.load()
+
+    def boom(*_a, **_k):
+        raise RuntimeError('code=710012001 bad')
+
+    monkeypatch.setattr(dp, 'dola_api_post_json', boom)
+    warnings = dp.pre_handle_image_attachments(None, {}, [{'name': 'a.jpg', 'uri': 'u', 'width': 1, 'height': 1}])
+    assert len(warnings) == 1 and 'pre_handle_v2_without_conv failed' in warnings[0]
+
+
+def test_dola_attachment_format_is_unchanged():
+    from protocol import dola_pure_api
+
+    attachment = dola_pure_api.build_attachment({'name': 'a.jpg', 'uri': 'u', 'width': 1, 'height': 1, 'ext': 'jpg'})
+    assert attachment['image']['image_ori']['format'] == ''
