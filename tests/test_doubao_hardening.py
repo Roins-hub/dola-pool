@@ -98,14 +98,13 @@ def test_bootstrap_failure_closes_session_and_does_not_expose_response(tmp_path,
     assert state.read_text(encoding="utf-8") == '{"keep":true}'
 
 
-def test_explicit_plain_video_question_is_confirmed_once_with_original_skill(monkeypatch, tmp_path):
+def test_explicit_plain_video_question_is_confirmed_once_like_the_web(monkeypatch, tmp_path):
+    from test_doubao import assert_web_followup
     dp = _FakeDP([(0, "是否需要我直接生成视频？", [], PLAIN),
                   (1, FREE_ACCEPTED, [], CREATOR)], vid_after=1)
     result = _gen(monkeypatch, tmp_path, dp)
     assert result["local_path"] and dp.replies == ["确认生成"]
-    ability = dp.reply_payloads[0]["chat_ability"]
-    param = json.loads(ability["ability_param"])
-    assert ability["ability_type"] == 17 and param["duration"] == 5 and param["ratio"] == "16:9"
+    assert_web_followup(dp)
 
 
 @pytest.mark.parametrize("text", ["我给你写视频提示词，要开始吗？", "是否需要我生成视频提示词？",

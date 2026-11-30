@@ -270,17 +270,23 @@ def test_doubao_normal_generation_follows_link_delivery_and_download_fallback(mo
         assert result['local_path'] and dp.downloaded == ['https://cdn/x.mp4']
 
 
-def test_confirm_reply_goes_to_the_video_skill(monkeypatch, tmp_path):
-    # 2026-11-03：不带技能的「确认生成」被普通对话（seed_main）接走，视频创作没开始
+def assert_web_followup(dp, i=0):
+    """会话里的回话照网页输入框发（10-18 网页抓包的「确认」）：纯文字，不带技能和附件，agent_mode=2。"""
+    payload = dp.reply_payloads[i]
+    assert "chat_ability" not in payload and dp.reply_images[i] == []
+    assert payload["option"]["agent_mode"] == 2 and "conversation_mode" not in payload["option"]
+    assert payload["ext"]["agent_mode"] == "2" and payload["ext"]["is_finish"] == "1"
+    assert json.loads(payload["ext"]["general_task_param"])["server_do_compare"] is True
+
+
+def test_confirm_reply_is_sent_like_the_web_input_box(monkeypatch, tmp_path):
+    # 2026-11-27/30：带技能参数的「确认生成」被当成新的创作提交，只看这一轮的附件 →「未检测到图1」；
+    # 手动网页回的「确认生成」不带技能，接着用首条的参考图出片。
     monkeypatch.setattr(config, "DOUBAO_ALLOW_PAID", True)
     dp = _FakeDP([(0, CONFIRM, []), (1, FREE_ACCEPTED, [])], vid_after=1)
     _gen(monkeypatch, tmp_path, dp)
     assert dp.replies == ["确认生成"]                              # 原话，不是「生成视频：确认生成，16:9，5s」
-    ability = dp.reply_payloads[0]["chat_ability"]
-    param = json.loads(ability["ability_param"])
-    assert ability["ability_type"] == 17 and param["duration"] == 5 and param["ratio"] == "16:9"
-    assert param["model"] == sites.doubao_spec("doubao-seedance-2.0-mini")[0]
-    assert param["input_box_content"]["user_input_content"] == "确认生成"
+    assert_web_followup(dp)
 
 
 def test_confirm_taken_by_plain_chat_ends_without_waiting(monkeypatch, tmp_path):

@@ -430,6 +430,38 @@ def _keep_reply_text(dp, text: str):
     return hook
 
 
+# 网页输入框里的普通回话（2026-10-18 网页抓包 2-image.har 的「确认」）带的会话参数
+_WEB_GENERAL_TASK = {"runtime_type": 0, "agent_task_param": {}, "project_id": "", "server_do_compare": True}
+
+
+def _web_followup(dp):
+    """会话里的回话照网页输入框发：纯文字，不带 chat_ability、不带附件，option/ext 带 agent_mode=2。
+
+    视频创作智能体接着用首条消息里的参考图。2026-11-27 / 11-30 实测：带 chat_ability 的「确认生成」
+    被当成一次新的创作提交，只看这一轮的附件——不带图回「未检测到可用的"图1"素材」，带图则跳过原确认重新提交。
+    同一天手动网页回的「确认生成」回读没有 ability_type，正常出片。
+    """
+    def hook(payload):
+        payload.pop("chat_ability", None)
+        option = payload.setdefault("option", {})
+        option.pop("conversation_mode", None)
+        option.update({
+            "collect_id": "", "agent_mode": 2, "is_from_click_softlink": False,
+            "support_lazy_fetch_stream": True, "is_old_user": True,
+            "general_task_param": dict(_WEB_GENERAL_TASK),
+            "model_config": {"model_item_key": "0", "model_extra_params": {}, "reasoning_effort": 5},
+            "aggregate_params": {"mention_skill_list": "[]", "mention_plugin_list": "[]", "mention_ext": "[{}]",
+                                 "conversation_mode": "", "mode_id": "1", "model_item_key": "0",
+                                 "agent_mode": "2", "reasoning_effort": "5", "provider_id": ""},
+        })
+        ext = payload.setdefault("ext", {})
+        ext.pop("sub_conv_firstmet_type", None)
+        ext.update({"agent_mode": "2", "use_deep_think": "0",
+                    "general_task_param": dp.compact_json(_WEB_GENERAL_TASK),
+                    "collection_id": "", "is_finish": "1", "commerce_credit_config_enable": "0"})
+    return hook
+
+
 def _hidden_resend(base, *, ability: dict | None, extra_ext: dict):
     """按钮式确认：消息设为隐藏（MessageStatus_INVISIBLE=1），沿用原请求的 chat_ability，ext 带按钮凭据。"""
     def hook(payload):
@@ -446,24 +478,26 @@ def _hidden_resend(base, *, ability: dict | None, extra_ext: dict):
 def _reply(dp, session, ctx, headers, conversation_id: str, text: str = CONFIRM_REPLY, *,
            model: str = "", duration: int = 5, ratio: str | None = None,
            button_ext: dict | None = None, ability: dict | None = None, images: list | None = None):
-    """在会话里回一句话（images 只在按钮式确认时带：重发原请求连同参考图）。
+    """在会话里回一句话。
 
-    给了 model（视频任务的确认 / 付费确认）时按「视频生成」技能发：带和首条消息同样的 chat_ability。
-    2026-11-03 实测：不带技能的「确认生成」被豆包普通对话（seed_main）接走，它嘴上说「已确认，开始生成」，
-    视频创作智能体（Agent-Creation）却没收到，永远不出片。
+    确认、付费确认和 AI 代答都照网页输入框发（见 _web_followup）：纯文字，不带技能和附件。
+    按钮式确认（button_ext）重发原请求：沿用原 chat_ability，images 是本任务的参考图。
+    model / duration / ratio 只用于按钮式确认。
     """
     try:
         chain = dp.fetch_single_chain(session, ctx, conversation_id)
     except Exception as exc:
         raise TimeoutError(f"豆包确认前读取原会话失败（{type(exc).__name__}），保留原会话核对，未重复提交") from None
+    if button_ext:
+        skill = bool(model)
+        hook = _hidden_resend(_keep_reply_text(dp, text) if model else None, ability=ability, extra_ext=button_ext)
+    else:
+        skill, images, hook = False, [], _web_followup(dp)
     result = dp.submit_chat_completion(
-        session, ctx, headers, images=list(images or []), audios=[], prompt=text, duration=duration if model else 5,
-        model=model, ratio=ratio, timeout_sec=180, video_ability=bool(model), conversation_id=conversation_id,
-        section_id=dp.find_latest_section_id(chain) or "",
-        last_message_index=dp.find_latest_message_index(chain),
-        payload_hook=(_hidden_resend(_keep_reply_text(dp, text) if model else None,
-                                     ability=ability, extra_ext=button_ext) if button_ext
-                      else _keep_reply_text(dp, text) if model else None))
+        session, ctx, headers, images=list(images or []), audios=[], prompt=text, duration=duration if skill else 5,
+        model=model if skill else "", ratio=ratio if skill else None, timeout_sec=180, video_ability=skill,
+        conversation_id=conversation_id, section_id=dp.find_latest_section_id(chain) or "",
+        last_message_index=dp.find_latest_message_index(chain), payload_hook=hook)
     if getattr(result, "error", ""):
         raise TimeoutError("豆包确认回复未取得有效回执，保留原会话核对，未重复提交")
     return result

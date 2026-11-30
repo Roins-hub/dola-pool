@@ -107,14 +107,13 @@ def bounded_gen(monkeypatch, tmp_path, dp):
     return _run(asyncio.to_thread(_gen, monkeypatch, tmp_path, dp))
 
 
-def test_doubao_unknown_question_is_answered_with_same_video_skill(monkeypatch, tmp_path):
+def test_doubao_unknown_question_is_answered_like_the_web_input_box(monkeypatch, tmp_path):
+    from test_doubao import assert_web_followup
     calls = stub_ai(monkeypatch, decision())
     dp = _FakeDP([(0, QUESTION, []), (1, FREE_ACCEPTED, [])], vid_after=1)
     result = bounded_gen(monkeypatch, tmp_path, dp)
     assert result['site'] == 'doubao' and dp.replies == ['A，保持原分镜'] and len(calls) == 1
-    param = json.loads(dp.reply_payloads[0]['chat_ability']['ability_param'])
-    assert param['duration'] == 5 and param['ratio'] == '16:9'
-    assert param['input_box_content']['user_input_content'] == 'A，保持原分镜'
+    assert_web_followup(dp)
 
 
 def test_doubao_unknown_quota_can_request_a_switch_without_confirmation(monkeypatch, tmp_path):
