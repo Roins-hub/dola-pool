@@ -326,6 +326,43 @@ def without_conditions(text: str) -> str:
     return _JA_IF_CLAUSE_RE.sub("", _IF_CLAUSE_RE.sub("", text or ""))
 
 
+def answer_text(message: dict) -> str:
+    """助手对用户说的正式回复：顶层文字块。
+
+    思考过程挂在思考块下（带 parent_id），里面常复述「不付费、额度不足就停止」之类的约束，
+    不能当成助手的结论（2026-12-03 acc139：思考里的「将按要求停止操作且不调整参数或付费」被判成要付费）。
+    没有顶层文字时退回全部文字。
+    """
+    parts = []
+    for block in message.get("content_block") or []:
+        text = ((block.get("content") or {}).get("text_block") or {}).get("text")
+        if text and not block.get("parent_id"):
+            parts.append(text)
+    return "\n".join(parts) or reply_text(message)
+
+
+# 否定的付费：「不改模型、不缩时长、不付费」「不调整参数或付费」「不可…或进行付费升级」「without … purchasing」。
+# 否定词到付费词之间不跨分句、不含「需/请/必」；「不足 / 不然」不是否定付费（「额度不足需要付费」仍要拦）。
+_NEGATED_PAY_RE = re.compile(
+    r"(?:不(?!足|够|然|了|过|再)|未|没有|无需|无须)[^。；;！!？?\n，,需请必]{0,24}?(?:付费|支付|购买|充值|升级|有料)"
+    r"[^。；;！!？?\n，,需请必]{0,8}"
+    r"|\b(?:without|not|no|never|nor)\b[^.;!?\n]{0,60}?(?:paid|payment|purchas\w*|subscri\w*|upgrad\w*)",
+    re.I)
+# 否定的额度不足：「属于不可重试的拦截，而非额度不足」（2026-12-03 acc137 因此被误锁）
+_NEGATED_QUOTA_RE = re.compile(
+    r"(?:而非|并非|并不是|不是|不属于|非因|与)[^。；;！!？?\n，,]{0,6}?"
+    r"(?:额度|額度|余额|餘額|积分|クレジット)(?:不足|耗尽|耗盡|用完)(?:无关|無關)?"
+    r"|\b(?:not|rather than)\b[^.;!?\n]{0,20}?insufficient\s+(?:credits?|balance|quota)", re.I)
+
+
+def without_negated_payment(text: str) -> str:
+    return _NEGATED_PAY_RE.sub("", text or "")
+
+
+def without_negated_quota(text: str) -> str:
+    return _NEGATED_QUOTA_RE.sub("", text or "")
+
+
 VIDEO_TOOL_RE = re.compile(r"video", re.I)
 ASK_PREFER_RE = re.compile(r"推荐|推薦|おすすめ|recommend|确认|確認|开始|開始", re.I)
 

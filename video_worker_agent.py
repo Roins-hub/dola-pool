@@ -48,6 +48,7 @@ from work_reply import (
     generation_started, pending_ask, recent_conversations, reply_finished, reply_text, session_cookies, tools_ran,
     upload_wait_seconds, uploads_committed, video_models, video_skill_labels, video_skill_reference, work_limit_until, model_label,
     video_creation_records, waits_for_confirmation, without_conditions, work_thread_ids,
+    answer_text, without_negated_payment, without_negated_quota,
 )
 
 SKILL_RE = re.compile(r"^(?!.*(?:analysis|analy[sz]|分析))[^\r\n]*"
@@ -268,7 +269,7 @@ def translate_browser_error(exc: BaseException, account: str, went_out: bool) ->
 def failure_from_reply(account: str, reply: str, *, ran_tools: bool) -> Exception | None:
     """助手回复里明说做不了时对应的错误；额度类换号，其余按原因分类。认不出返回 None。"""
     # 请求确认时常附带「若额度不足将停止」：按事实判断，不能把假设当成失败去换号、锁号
-    facts = without_conditions(reply) if asks_to_confirm(reply) else reply
+    facts = without_negated_quota(without_conditions(reply) if asks_to_confirm(reply) else reply)
     if WORK_LIMIT_RE.search(facts):
         # 工作模式自己的 7 天额度：只锁这个号的 15 秒，不动它的每日额度
         return WorkQuotaError(f"{account} 工作模式免费额度已用完：{reply[-160:]}", until=work_limit_until(reply))
@@ -957,7 +958,7 @@ class _WorkSession:
                 "上游要求确认参考图素材（含人物肖像）已获授权后才开始生成；尚未生成，未能点击确认卡片。"
                 f"上游原文：{text[:800]}", generation_started=False, allow_account_retry=False)
         from doubao_gen import confirm_mismatch, looks_like_paid_prompt
-        positive = re.sub(r"不(?:使用|需|用)?付费|无需付费|不购买|不升级", "", text)
+        positive = without_negated_payment(text)
         paid = re.search(r"(?:是否|请|需要|必须|确认|同意|继续|将).{0,16}"
                          r"(?:付费|支付|购买|充值|升级.{0,8}(?:套餐|会员)|有料)|"
                          r"(?:confirm|continue|proceed).{0,20}(?:paid|purchase|subscribe)", positive, re.I)
@@ -1138,7 +1139,7 @@ class _WorkSession:
         if self.site == sites.DOUBAO:
             from doubao_gen import (DoubaoPlanUnavailableError, DoubaoQuotaError, looks_like_plan_unavailable,
                                     looks_like_quota_exhausted)
-            facts = without_conditions(text) if asks_to_confirm(text) else text
+            facts = without_negated_quota(without_conditions(text) if asks_to_confirm(text) else text)
             if looks_like_plan_unavailable(facts):
                 return DoubaoPlanUnavailableError(text[-1200:])
             if looks_like_quota_exhausted(facts):
@@ -1303,24 +1304,26 @@ class _WorkSession:
                     self.consent_index = latest.get("index_in_conv")
                     stable, since_answer = 0, 0
                 continue
+            # 选择题：以会话内容为准（页面侧栏不一定标「一時停止中」）。已经在出片就不插话。
+            # 不看消息是否完成：2026-12-03 acc139 弹卡时整条消息已标完成，卡片被跳过，Dola 等 120 秒没人答就不出片了
+            ask = pending_ask(latest) if latest and not making else None
+            # 判断用助手的正式回复（顶层文字），思考里复述的约束不算结论
+            answer = answer_text(latest) if latest else ""
             # 读技能说明也会留下工具块：助手明说在等确认、没有任何出片痕迹时，回一次「确认」而不是判失败
             awaiting = bool(finished and not making and not self.confirmed and not work_thread_ids(chain)
                             and not any(video_creation_records(m) for m in all_bots)
-                            and waits_for_confirmation(reply_text(latest)))
-            if finished and any(tools_ran(m) for m in bots) and not delegated and not awaiting:
+                            and waits_for_confirmation(answer))
+            if finished and not ask and any(tools_ran(m) for m in bots) and not delegated and not awaiting:
                 if latest.get("index_in_conv") in answered and since_answer < ANSWER_WAIT_POLLS:
                     continue
                 if stable >= SETTLED_POLLS:
-                    reply = reply_text(latest)[-300:]
-                    raise (self.reply_failure(reply, ran_tools=True)
-                           or UpstreamReplyError("生成失败", reply, generation_started=True))
+                    raise (self.reply_failure(answer[-1500:], ran_tools=True)
+                           or UpstreamReplyError("生成失败", answer[-300:], generation_started=True))
                 continue
-            if finished and stable >= QUIET_POLLS:
-                failure = self.reply_failure(reply_text(latest), ran_tools=False)
+            if finished and not ask and stable >= QUIET_POLLS:
+                failure = self.reply_failure(answer, ran_tools=False)
                 if failure:
                     raise failure
-            # 选择题：以会话内容为准（页面侧栏不一定标「一時停止中」）。已经在出片就不插话。
-            ask = pending_ask(latest) if latest and not finished and not making else None
             if ask and since_answer >= ANSWER_GAP_POLLS and self.ask_rounds < ASK_ROUNDS:
                 emit_feedback(self.on_poll, progress=f"工作模式：助手让选方案（{ask_summary(ask)[:60]}）")
                 how = await self.answer_ask(ask)
@@ -1333,15 +1336,16 @@ class _WorkSession:
             if ask:
                 pass                # 刚答过，或答了几次还挂着：等它自己往下走
             elif paused:
-                question = await self.question()
+                # 卡片挂着时普通输入框不在，读不到题目：用助手最后的正式回复，不能空等
+                question = await self.question() or (answer if finished else "")
             elif finished and stable >= QUIET_POLLS and (
                     latest.get("index_in_conv") not in answered or stable >= SETTLED_POLLS):
-                question = reply_text(latest)
+                question = answer
                 answered.add(latest.get("index_in_conv"))
             elif (latest and not finished and not making and stable >= STALLED_POLLS
-                  and reply_text(latest).strip()):
+                  and answer.strip()):
                 # 回复没标完成，却一分多钟一个字没动，也没在出片：它在等人确认
-                question = reply_text(latest)
+                question = answer
             if question and not making and since_answer >= ANSWER_GAP_POLLS:
                 reply, how = await self.next_answer(question)
                 if how == "AI 等待":
@@ -1531,7 +1535,7 @@ async def fetch_work_conversation_video(account: str, conversation_id: str, *, o
         failure = (session.creation_failure([*bots, *session.thread_messages()])
                    if sites.is_doubao_model(model) else None)
         if not failure and latest and reply_finished(latest):
-            failure = session.reply_failure(reply_text(latest), ran_tools=any(generation_started(m) for m in bots))
+            failure = session.reply_failure(answer_text(latest), ran_tools=any(generation_started(m) for m in bots))
         if failure:
             return {"status": "failed", "local_path": "", "final": True,
                     "detail": str(failure), **upstream_error.failure_fields(failure),

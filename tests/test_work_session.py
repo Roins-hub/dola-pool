@@ -851,3 +851,100 @@ def test_page_fetch_scripts_report_failures_instead_of_throwing(monkeypatch):
     agent = load_agent(monkeypatch)
     for script in (agent.CHAIN_JS, agent.RECENT_JS):
         assert "catch (e)" in script and "status: 0" in script
+
+
+# ---------- 2026-12-03 acc139：确认卡挂着时消息已标完成，侧栏暂停、输入框被卡片取代 ----------
+
+def confirm_card(finished=True, thinking="", after_top=()):
+    """acc139 的真实形态：思考块下挂着子文字，顶层是确认单，最后一块是挂在思考块下的选择题。"""
+    ask = {"clarify_id": "c1", "status": 2, "questions": [
+        {"question_id": "confirm_video_gen", "title": "以上参数是否确认生成？",
+         "options": [{"label": "确认，开始生成"}, {"label": "需要调整参数"}],
+         "question_capability": {"allow_text": True},
+         "answer": {"status": 1, "question_id": "confirm_video_gen"}}]}
+    blocks = [{"content": {"thinking_block": {"finish_title": "t"}}},
+              {"parent_id": "T1", "content": {"text_block": {"text": thinking or "读取技能说明"}}},
+              {"parent_id": "T1", "content": {"generic_tool_block": {"tool_name": "tool_search"}}},
+              {"content": {"text_block": {"text": "按技能流程，生成前先输出参数确认单，待你确认后再调用生成工具。"
+                                                  "模型 Seedance 2.0 Fast，15 秒，4:3。"}}},
+              {"content": {"thinking_block": {"finish_title": "t2"}}},
+              {"parent_id": "T2", "content": {"interaction_ask_block": ask}}]
+    blocks += [{"content": {"text_block": {"text": text}}} for text in after_top]
+    return {"messages": [{"index_in_conv": 3, "message_id": "3", "user_type": 2,
+                          "ext": {"is_finish": "1"} if finished else {}, "content_block": blocks}]}
+
+
+NEGATED_PAY = "若出现额度不足或模型不可用的情况，将按要求停止操作且不调整参数或付费。"
+
+
+def card_session(monkeypatch, page):
+    _, item = session(monkeypatch, page)
+    item.ratio, item.duration, item.model = "4:3", 15, "seedance-2.0-fast"
+    return item
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_finished_confirm_card_is_clicked_even_without_a_readable_composer(monkeypatch, paused):
+    page = Page([confirm_card(thinking=NEGATED_PAY)] * 3 + [MAKING] * 2 + [video()],
+                paused=paused, question="", options=["确认，开始生成", "需要调整参数"])
+    item = card_session(monkeypatch, page)
+    assert json.loads(wait(item))["video_duration"] == 15.1
+    assert page.clicked == ["确认，开始生成"]
+    assert page.typed == []
+
+
+def test_after_the_card_expires_the_waiting_assistant_gets_a_confirm(monkeypatch):
+    # Dola 等 120 秒没人答，回复「等你回复确认 / 开始生成…不换模型、不缩时长、不拆段、不付费」
+    expired = confirm_card(thinking=NEGATED_PAY, after_top=[
+        "等待确认期间未收到回复，按技能规则静默不视为确认，我尚未调用生成工具。参数确认单已就绪，等你回复「确认 / 开始生成」后，"
+        "我会只调用一次 seedance_2.0_fast；若届时模型、15 秒时长或免费额度不可用，我会直接停止并说明原因，"
+        "不换模型、不缩时长、不拆段、不付费。"])
+    page = Page([expired] * 4 + [MAKING] * 2 + [video()], question="", options=["确认，开始生成"])
+    item = card_session(monkeypatch, page)
+    assert json.loads(wait(item))["video_duration"] == 15.1
+    assert page.typed == ["确认"] and page.clicked == []
+
+
+def test_negated_payment_in_thinking_does_not_count_as_a_paid_prompt(monkeypatch):
+    sheet = {"messages": [{"index_in_conv": 2, "message_id": "2", "user_type": 2, "ext": {"is_finish": "1"},
+             "content_block": [{"parent_id": "T", "content": {"text_block": {"text": NEGATED_PAY}}},
+                               {"content": {"text_block": {"text": "请确认是否按以上参数生成，回复「确认」即开始。"}}}]}]}
+    page = Page([bot("", False)] + [sheet] * 3 + [MAKING] * 2 + [video()])
+    item = card_session(monkeypatch, page)
+    assert json.loads(wait(item))["video_duration"] == 15.1
+    assert page.typed == ["确认"]
+
+
+@pytest.mark.parametrize("text", [
+    "不换模型、不缩时长、不拆段、不付费",
+    "将按要求停止操作且不调整参数或付费",
+    "且不可变更模型、调整时长或进行付费升级等操作",
+    "without modifying parameters or purchasing additional services",
+])
+def test_negated_payment_is_not_a_paid_prompt(monkeypatch, text):
+    agent = load_agent(monkeypatch)
+    item = agent._WorkSession("acc1", Page([bot("")]), None, ratio="4:3")
+    item.check_confirmation(text)          # 不抛「需要付费确认」
+
+
+@pytest.mark.parametrize("text", [
+    "生成 15 秒视频需要付费升级会员，是否确认购买？",
+    "额度不足需要付费购买",
+    "Please confirm to proceed with the paid plan.",
+])
+def test_real_paid_prompt_still_stops(monkeypatch, text):
+    agent = load_agent(monkeypatch)
+    item = agent._WorkSession("acc1", Page([bot("")]), None, ratio="4:3")
+    with pytest.raises(agent.UpstreamReplyError, match="需要付费确认"):
+        item.check_confirmation(text)
+
+
+def test_review_block_saying_not_a_quota_problem_does_not_lock_the_account(monkeypatch):
+    # acc137：「属于不可重试的拦截，而非额度不足」被当成积分不足，号被锁到第二天
+    agent = load_agent(monkeypatch)
+    reply = ("很抱歉，本次生成未能执行：内容生成服务对该请求判定为暂不可生成，且系统明确不允许重试。\n"
+             "- 终止原因：平台内容审核策略拦截了本次生成请求，属于不可重试的拦截，而非额度不足；因此无法继续产出该条视频")
+    failure = agent.failure_from_reply("acc1", reply, ran_tools=True)
+    assert not isinstance(failure, (agent.CreditInsufficientError, agent.AccountLimitedError))
+    assert isinstance(failure, agent.UpstreamReplyError) and failure.generation_started is True
+    assert type(agent.failure_from_reply("acc1", "当前额度不足，无法生成", ran_tools=True)).__name__ == "CreditInsufficientError"
