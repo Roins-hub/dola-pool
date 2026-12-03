@@ -1,0 +1,141 @@
+"""2026-12-03 acc136/139/140/15 stopped with 「页面未进入视频创作模式」 before upload:
+acc136's home page opened on the ワーク tab, which has no 動画を作成 entry, and on acc139
+the composer's 動画を作成 chip rendered 10-30 s late, after the 8 s click wait."""
+import pytest
+from generation_errors import PreSubmissionParametersError
+import asyncio
+
+import browser_video_params
+import video_worker_ui as ui
+
+WORK_ACTIVE = 'button[data-active="true"]'
+
+
+class Loc:
+    def __init__(self, page, selector, texts=()):
+        self.page, self.selector, self.texts = page, selector, texts
+
+    def filter(self, has_text=None, visible=None):
+        return Loc(self.page, self.selector, self.texts + ((has_text,) if has_text else ()))
+
+    @property
+    def first(self):
+        return self
+
+    def _matches(self):
+        p = self.page
+        if self.selector == WORK_ACTIVE:
+            active = 'ワーク' if p.tab == 'work' else 'チャット'
+            return int(all(t.search(active) for t in self.texts))
+        if self.selector == 'button':
+            return sum(1 for b in p.buttons() if all(t.search(b) for t in self.texts))
+        if self.selector == ui.VIDEO_BTN:
+            return int(p.tab == 'chat' and p.entry_ready)
+        return 0
+
+    async def count(self):
+        return self._matches()
+
+    async def click(self, timeout=None):
+        assert self._matches(), f'nothing to click for {self.selector}'
+        self.page.events.append(('click', self.selector))
+        if self.selector == 'button':
+            self.page.tab = 'chat'
+
+    async def wait_for(self, state=None, timeout=None):
+        self.page.events.append(('wait', self.selector, timeout))
+        p = self.page
+        if p.entry_late and p.tab == 'chat':
+            p.entry_ready = True       # the chip shows up while we wait
+        if not self._matches():
+            raise TimeoutError('wait_for timeout')
+
+    def get_by_text(self, *a, **kw):
+        return self
+
+
+class Page:
+    def __init__(self, tab, entry='ready'):
+        self.tab, self.events, self.video_on = tab, [], False
+        self.entry_ready, self.entry_late = entry == 'ready', entry == 'late'
+
+    def buttons(self):
+        # what the live page showed: the toggle, plus the composer's 「ワーク 高」 in Work mode
+        return ['チャット', 'ワーク', 'ワーク 高'] if self.tab == 'work' else ['チャット', 'ワーク', 'チャット 高']
+
+    def locator(self, selector):
+        return Loc(self, selector)
+
+    def get_by_text(self, text, exact=False):
+        return Loc(self, ui.VIDEO_BTN)
+
+    async def click(self, selector, timeout=None):
+        if selector != ui.VIDEO_BTN or self.tab != 'chat' or not self.entry_ready:
+            raise TimeoutError('Page.click: Timeout 8000ms exceeded.')
+        self.events.append(('video_click',))
+        self.video_on = True
+
+    async def wait_for_timeout(self, ms):
+        pass
+
+    async def evaluate(self, *a, **kw):
+        pass
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_work_tab_is_switched_to_chat():
+    page = Page('work')
+    assert run(ui.leave_work_tab(page, 'acc136')) is True
+    assert page.tab == 'chat' and page.events == [('click', 'button')]
+
+
+def test_chat_tab_is_left_alone():
+    page = Page('chat')
+    assert run(ui.leave_work_tab(page, 'acc150')) is False
+    assert page.events == []
+
+
+def test_composer_work_button_does_not_count_as_the_home_tab():
+    assert not ui.HOME_WORK_TAB.search('ワーク 高')
+    assert ui.HOME_WORK_TAB.search('ワーク') and ui.HOME_CHAT_TAB.search('チャット')
+
+
+def test_enter_video_mode_succeeds_on_an_account_that_opens_on_work(monkeypatch):
+    async def ready(page, timeout_ms=10000):
+        return page.video_on
+    monkeypatch.setattr(browser_video_params, 'video_mode_ready', ready)
+    page = Page('work')
+    run(ui.enter_video_mode(page, 'acc136'))
+    assert page.video_on and page.events.index(('click', 'button')) < page.events.index(('video_click',))
+
+
+def ready_when_clicked(monkeypatch):
+    async def ready(page, timeout_ms=10000):
+        return page.video_on
+    monkeypatch.setattr(browser_video_params, 'video_mode_ready', ready)
+
+
+def test_enter_video_mode_waits_for_a_late_video_entry_before_the_first_click(monkeypatch):
+    ready_when_clicked(monkeypatch)
+    page = Page('chat', entry='late')
+    run(ui.enter_video_mode(page, 'acc139'))
+    assert page.video_on
+    assert page.events.index(('wait', ui.VIDEO_BTN, ui.VIDEO_ENTRY_WAIT_MS)) < page.events.index(('video_click',))
+    assert ui.VIDEO_ENTRY_WAIT_MS >= 30000
+
+
+def test_missing_video_entry_is_named_in_the_error(monkeypatch):
+    ready_when_clicked(monkeypatch)
+    with pytest.raises(PreSubmissionParametersError, match='没有出现「動画を作成」入口'):
+        run(ui.enter_video_mode(Page('chat', entry='never'), 'acc15'))
+
+
+def test_entry_present_but_no_controls_keeps_the_old_reason(monkeypatch):
+    async def never(page, timeout_ms=10000):
+        return False
+    monkeypatch.setattr(browser_video_params, 'video_mode_ready', never)
+    with pytest.raises(PreSubmissionParametersError, match='找不到模型按钮和参数入口'):
+        run(ui.enter_video_mode(Page('chat'), 'acc15'))

@@ -126,6 +126,10 @@ def raise_if_region_restricted(page, account: str) -> None:
 
 
 VIDEO_BTN = "text=動画を作成"          # ja-JP locale 下的入口文案
+# 首页「チャット / ワーク」切换。部分账号每次打开首页都停在ワーク，而「動画を作成」只在チャット下出现。
+HOME_CHAT_TAB = re.compile(r"^\s*(チャット|Chat|聊天)\s*$")
+HOME_WORK_TAB = re.compile(r"^\s*(ワーク|Work|工作)\s*$")
+VIDEO_ENTRY_WAIT_MS = 30000          # 首次点击前最多等「動画を作成」出现这么久
 CAPTCHA_FRAME_KEY = "bdcaptcha.html"   # 字节 verifycenter 滑块 iframe
 
 
@@ -1038,11 +1042,45 @@ async def type_prompt(page, prompt: str, delay: int = 40) -> None:
     await page.keyboard.type(single_line_prompt(prompt), delay=delay)
 
 
+async def leave_work_tab(page, account: str) -> bool:
+    """Switch the home page from ワーク back to チャット; True when a switch was made.
+
+    2026-12-03 acc136: the home page opened on the ワーク tab, which has no 動画を作成
+    entry, so both clicks found nothing. Dola resets the tab to ワーク on every load (a
+    reload after switching showed ワーク again), so this runs before every click.
+    """
+    try:
+        work = page.locator('button[data-active="true"]').filter(has_text=HOME_WORK_TAB).filter(visible=True)
+        if not await work.count():
+            return False
+        await page.locator("button").filter(has_text=HOME_CHAT_TAB).filter(visible=True).first.click(timeout=5000)
+    except Exception as exc:
+        print(f"[{account}] 首页停在「ワーク」，切换到「チャット」失败（{type(exc).__name__}）", flush=True)
+        return False
+    print(f"[{account}] 首页停在「ワーク」，已切换到「チャット」", flush=True)
+    return True
+
+
+async def wait_for_video_entry(page, timeout_ms: int) -> bool:
+    """Wait until the composer's 動画を作成 chip is visible.
+
+    2026-12-03 acc136/acc139: the composer's skill bar rendered 10-30 s after the page
+    looked ready (empty composer, no chips), longer than the 8 s click wait.
+    """
+    try:
+        await page.locator(VIDEO_BTN).first.wait_for(state="visible", timeout=timeout_ms)
+        return True
+    except Exception:
+        return False
+
+
 async def enter_video_mode(page, account: str) -> None:
     """Click 動画を作成 and confirm the video actionbar rendered (at most two clicks)."""
     from browser_video_params import video_mode_ready
     from generation_errors import PreSubmissionParametersError
     for click in range(2):
+        await leave_work_tab(page, account)
+        entry_seen = await wait_for_video_entry(page, VIDEO_ENTRY_WAIT_MS if click == 0 else 15000)
         try:
             await page.click(VIDEO_BTN, timeout=8000)
         except Exception:
@@ -1055,8 +1093,10 @@ async def enter_video_mode(page, account: str) -> None:
         if await video_mode_ready(page, 10000):
             return
         if click:
+            why = ("点击「動画を作成」后找不到模型按钮和参数入口" if entry_seen
+                   else "输入框下方一直没有出现「動画を作成」入口")
             raise PreSubmissionParametersError(
-                "页面未进入视频创作模式（找不到模型按钮和参数入口），尚未上传参考图或提交生成")
+                f"页面未进入视频创作模式（{why}），尚未上传参考图或提交生成")
         print(f"[{account}] 点击「動画を作成」后未进入视频模式，重试一次", flush=True)
         await dismiss_popups(page)
 
