@@ -758,6 +758,7 @@ async def poll_conversation(account: str, page, context, conversation_id: str,
     final_seen = (None, 0)
     limit_seen = 0
     stall_key, stall_since, stall_noted, stall_hits = None, 0.0, False, 0
+    failure_reply_wait = 120  # 上游报错而 AI 判「继续等待」时，同一句话最多再等这么久
     answered = set()
     nudges, last_answer_at, tried_replies = 0, 0.0, []
     import config as _config
@@ -956,6 +957,13 @@ async def poll_conversation(account: str, page, context, conversation_id: str,
                         emit_feedback(on_poll, progress=f"dola AI 判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
                         reply, how = dola_responder.decision_reply(decision, latest_text), "AI 代答"
                         if decision["action"] == "wait":
+                            # 2026-12-03 video_81deb2a133：「エラーが発生しました」后 AI 判了等待，同一句话
+                            # 之后只回「已处理此条回复」，一直等到 30 分钟超时。通用报错不会自己恢复：
+                            # 判等待后同一句话再停 failure_reply_wait 秒仍没开始生成，就结束换号。
+                            if (category in {"网络失败", "上游生成失败"}
+                                    and now - stall_since >= failure_reply_wait):
+                                started = bool(videos or poll.get("anyTool") or poll.get("anyVideoGen"))
+                                raise UpstreamReplyError(category, latest_text, generation_started=started)
                             continue
                 if not reply and category in {"网络失败", "上游生成失败"}:
                     raise UpstreamReplyError(category, latest_text, generation_started=False)

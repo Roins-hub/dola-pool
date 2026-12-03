@@ -196,3 +196,30 @@ def test_models_endpoint_uses_form_values(tmp_path, monkeypatch):
     with pytest.raises(server.HTTPException) as err:
         _run(server.admin_responder_models(server.ResponderPatch(base_url='https://gw.example', api_key='k'), None))
     assert err.value.status_code == 502 and 'HTTP 401' in err.value.detail
+
+
+GENERIC_ERROR = 'エラーが発生しました。もう一度お試しください。'
+
+
+def test_ai_wait_on_a_generic_error_ends_instead_of_waiting_for_the_timeout(monkeypatch):
+    # 2026-12-03 video_81deb2a133: the AI said wait on Dola's generic error, the same reply then
+    # came back as 「已处理此条回复」 every poll, and the task sat until the 30-minute timeout.
+    calls = []
+    async def fake_ai(text, ratio, duration, attachments, **kw):
+        calls.append(text)
+        return {'action': 'wait', 'category': 'other', 'reply': '', 'reason': '可能在处理'}, ''
+    monkeypatch.setattr(r, 'ai_decision_detail', fake_ai)
+    monkeypatch.setattr(r, 'enabled', lambda: True)
+    err, typed = _stall_run([_poll(GENERIC_ERROR)] * 10, ratio='16:9', with_typed=True)
+    assert err.category == '上游生成失败' and GENERIC_ERROR in str(err)
+    assert err.generation_started is False
+    assert calls == [GENERIC_ERROR] and typed == []
+
+
+def test_ai_wait_on_an_ordinary_question_keeps_waiting(monkeypatch):
+    async def fake_ai(text, ratio, duration, attachments, **kw):
+        return {'action': 'wait', 'category': 'other', 'reply': '', 'reason': '在生成'}, ''
+    monkeypatch.setattr(r, 'ai_decision_detail', fake_ai)
+    monkeypatch.setattr(r, 'enabled', lambda: True)
+    err = _stall_run([_poll(UNKNOWN_Q)] * 10, ratio='16:9')
+    assert err.category == '网络失败'   # only the scripted end stops it
