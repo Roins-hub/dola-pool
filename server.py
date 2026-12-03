@@ -37,6 +37,7 @@ import failure_text
 import upstream_error
 from account_transport import http_proxy, redact_error
 import proxy_store
+import service_state
 import sites
 import updater
 import upscale
@@ -956,17 +957,14 @@ async def _run_task(task_id, model, prompt, ratio, duration, reference_images, c
     except asyncio.CancelledError:
         # 服务重启/任务被取消：CancelledError 不是 Exception，别把它吞了，
         # 但也别把行留在 processing —— 退回 queued，下次启动或看门狗会接上。
-        # 已经提交过上游的（有会话）保留账号：重启后接着等原会话，不重新提交、不再扣点；
-        # 还没提交的才清空账号重新派号。
-        cur = store.get(task_id) or {}
-        if cur.get("conversation_id") and cur.get("account"):
-            store.update(task_id, status="queued", last_poll_at=0,
-                         error="任务被中断（服务重启），重启后接着等 dola 原会话")
-        else:
-            store.update(task_id, status="queued", account=None, last_poll_at=0,
-                         error="任务被中断（服务重启），已重新排队")
+        _requeue_interrupted(task_id)
         raise
     except Exception as e:
+        stop = service_state.interruption(e)
+        if stop is not None:
+            # 服务正在停止：浏览器先被关掉报的错，按中断处理，不记失败
+            _requeue_interrupted(task_id)
+            raise stop from e
         if getattr(e, "result", None):
             fields = await _completion_fields(task_id, e.result, duration, ratio)
             store.update(task_id, **fields)
@@ -1383,6 +1381,21 @@ async def _resume_pure_conversation(row: dict) -> None:
         RESUMING.discard(task_id)
 
 
+def _requeue_interrupted(task_id: str) -> None:
+    """任务被服务重启打断：退回 queued，下次启动接上。
+
+    已经提交过上游的（有会话）保留账号：重启后接着等原会话，不重新提交、不再扣点；
+    还没提交的才清空账号重新派号。
+    """
+    cur = store.get(task_id) or {}
+    if cur.get("conversation_id") and cur.get("account"):
+        store.update(task_id, status="queued", last_poll_at=0,
+                     error="任务被中断（服务重启），重启后接着等 dola 原会话")
+    else:
+        store.update(task_id, status="queued", account=None, last_poll_at=0,
+                     error="任务被中断（服务重启），已重新排队")
+
+
 async def _resume_task(row: dict):
     task_id = row["id"]
     account = row.get("account")
@@ -1444,7 +1457,15 @@ async def _resume_task(row: dict):
         store.update(task_id, status="completed",
                      account=result.get("account"), last_poll_at=time.time(),
                      finished_at=time.time(), **fields)
+    except asyncio.CancelledError:
+        # 续等途中又被重启：照样留在队列里，下次启动接着等原会话
+        _requeue_interrupted(task_id)
+        raise
     except Exception as e:
+        stop = service_state.interruption(e)
+        if stop is not None:
+            _requeue_interrupted(task_id)
+            raise stop from e
         store.update(task_id, status="failed", error=failure_text.summarize(str(e)),
                      **upstream_error.failure_fields(e), finished_at=time.time())
     finally:
@@ -1503,6 +1524,8 @@ def open_thread_pool() -> int:
 @app.on_event("startup")
 async def resume_incomplete_tasks():
     """服务重启后恢复已受理会话，并重新排队尚未开始的 queued 任务。"""
+    # 停服务时浏览器和本进程一起收到 SIGTERM：先置位，页面随之报的错按中断处理
+    service_state.install_signal_marker()
     open_thread_pool()
     _load_responder()
     work_reply.apply_saved(store.get_setting(WORK_15S_KEY), store.get_setting(WORK_15S_CONCURRENCY_KEY))

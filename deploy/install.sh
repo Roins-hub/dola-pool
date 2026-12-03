@@ -192,10 +192,20 @@ EnvironmentFile=${ENV_FILE}
 ExecStart=${DOLA_DIR}/.venv/bin/uvicorn server:app --host ${LISTEN_HOST} --port ${DOLA_PORT} --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1
 Restart=always
 RestartSec=5
+# 停服务时先只通知主进程：浏览器留到任务把状态存好再关，出片中的任务重启后接着等
+KillMode=mixed
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target
 EOF
+if [ -d /etc/needrestart/conf.d ]; then
+  # 系统自动更新后不自动重启号池和虚拟显示（会打断出片中的任务）；下次更新号池时自然重启
+  cat > "/etc/needrestart/conf.d/${DOLA_SERVICE}.conf" <<EOF
+\$nrconf{override_rc}->{qr(^${DOLA_SERVICE}\\.service\$)} = 0;
+\$nrconf{override_rc}->{qr(^${DOLA_SERVICE}-xvfb\\.service\$)} = 0;
+EOF
+fi
 systemctl daemon-reload
 systemctl enable -q ${DOLA_SERVICE}-xvfb "$DOLA_SERVICE"
 systemctl restart ${DOLA_SERVICE}-xvfb "$DOLA_SERVICE"

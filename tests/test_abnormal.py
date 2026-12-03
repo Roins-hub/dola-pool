@@ -104,3 +104,26 @@ def test_no_ack_seconds_default_is_5_minutes():
     assert config.NO_ACK_SECONDS == 300
     assert pure_api_gen.NO_ACK_SECONDS == config.NO_ACK_SECONDS
     assert "请重试" in pure_api_gen.ABNORMAL_RETRY_HINT
+
+
+def test_browser_closed_by_shutdown_does_not_switch_accounts_or_mark_them(tmp_path, monkeypatch):
+    """停服务时浏览器先被关：这次报错是中断，不换号重提、不给账号记错。"""
+    import service_state
+
+    browser_pool, bp = _pool(tmp_path, monkeypatch)
+    calls = []
+
+    async def fake(account, *a, **k):
+        calls.append(account)
+        service_state.mark_stopping()
+        raise RuntimeError("Target page, context or browser has been closed")
+
+    bp._generate_effective = fake
+    try:
+        with pytest.raises(service_state.ServiceStopping):
+            _run(bp.generate_video("p", None, 10, "seedance-2.5"))
+    finally:
+        service_state.reset()
+    assert calls == ["acc1"]
+    row = bp._meta("acc1")
+    assert not row["abnormal_until"] and not row["cooldown_until"]

@@ -37,6 +37,7 @@ import cred_store
 import dola_responder
 import failure_text
 import proxy_store
+import service_state
 import sites
 from concurrency import AdjustableConcurrency
 from doubao_gen import (
@@ -2541,10 +2542,10 @@ class BrowserPool:
                 def on_balance(balance, source=""):
                     self._set_credit_balance(account, balance, source)
                 try:
-                    result = await self._web_playable(await resume_video(
+                    result = await self._web_playable(await service_state.guard(resume_video(
                         account, conversation_id, timeout,
                         on_poll=on_poll, on_balance=on_balance,
-                        duration=duration, ratio=ratio))
+                        duration=duration, ratio=ratio)))
                     self._claim_for(account, cost, result)
                     self._conn.execute(
                         "UPDATE accounts_meta SET last_used_at=? WHERE name=?",
@@ -2830,13 +2831,14 @@ class BrowserPool:
                                         asyncio.get_running_loop().time() + config.PREPARE_TIMEOUT)
                             try:
                                 async with preparation:
-                                    result = await self._generate_effective(
+                                    # 服务停止时浏览器随之被关，这时的报错是中断，不能换号重提、不能记到账号头上
+                                    result = await service_state.guard(self._generate_effective(
                                         account, prompt, ratio, duration, model=model,
                                         on_conversation_id=acknowledged, on_poll=on_poll,
                                         on_balance=on_balance,
                                         reference_image_paths=reference_image_paths,
                                         on_retry=restarted, work_mode=account_work, video_count=video_count,
-                                        execution_mode=execution_mode)
+                                        execution_mode=execution_mode))
                             except TimeoutError:
                                 if preparation.expired():
                                     raise TimeoutError(
