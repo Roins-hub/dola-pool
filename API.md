@@ -1,46 +1,56 @@
-# stable-dola-pool 接口文档
+# dola-pool 接口文档
 
-> dola.com（字节 Seedance 视频模型）号池 → OpenAI 兼容视频 API 分发服务。
-> 本文档面向**下游接入方**：怎么鉴权、怎么提交任务、怎么拿视频、有哪些限制和错误码。
->
-> 全部内容按当前线上代码核对：仓库 `origin/main` = `6fa247a`，部署实例 = 本文"基本信息"里的地址。
+dola-pool 把 Dola（dola.com）与豆包（doubao.com）账号组成号池，对外提供 OpenAI 兼容的视频生成、图片生成接口，并兼容火山 Ark 任务式协议。本文说明接入方式、鉴权、各接口的请求与响应、限制和错误码；管理面板接口与常用环境变量见文末附录。
 
 ## 基本信息
 
 | 项 | 值 |
 |---|---|
-| 服务名 | `stable-dola-pool` |
-| 代码版本 | `2.2.0`（见 `CHANGELOG.md`） |
-| **Base URL** | `https://your-domain`（nginx 反代到本服务端口） |
-| 交互式文档 | `https://your-domain/docs`（FastAPI Swagger，实时以代码为准） |
-| OpenAPI Schema | `https://your-domain/openapi.json` |
-| 管理面板（自带 Web UI） | `https://your-domain/` |
-| 数据库 | `tasks.db`（任务）、`pool_usage.db`（账号/代理/额度/管理员） |
+| Base URL | `https://<你的域名>`（下文写作 `https://your-domain`） |
+| 鉴权 | `Authorization: Bearer <API Key>`，Key 在管理面板「API 密钥」中创建 |
+| 交互式文档 | `https://your-domain/docs`：列出全部调用接口，可在页面里直接试调 |
+| OpenAPI 描述 | `https://your-domain/openapi.json`：与 `/docs` 同源，可导入 Apifox、Postman 等工具 |
+| 服务版本 | `GET /health` 返回的 `version` 字段 |
+| 管理面板 | `https://your-domain/` |
+
+`/docs` 与 `/openapi.json` 只列调用方使用的接口；管理面板接口不在其中，见附录 A。
 
 ---
 
-## 0. 三分钟接入
+## 接入说明
+
+### 第 1 步：准备 Key 和模型
+
+在管理面板「API 密钥」中为调用方创建 Key，可同时设置每日任务数、并发上限、允许的时长和过期时间。可用模型用 `GET /v1/models` 获取（无需鉴权）。
+
+### 第 2 步：提交任务、轮询、取视频
 
 ```bash
 BASE=https://your-domain
-KEY=<你的 API Key>            # 在管理面板「API 密钥」里创建；环境变量里的 Key 见附录 B
+KEY=<你的 API Key>
 
-# 1) 提交一条 15 秒视频
-curl -s -X POST "$BASE/v1/videos/generations" \
-  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"model":"seedance-2.0-fast","prompt":"一只猫在窗台上看雨","size":"720x1280","duration":10}'
+# 1) 提交一条 10 秒竖屏视频，立即返回任务 ID
+curl -s -X POST "$BASE/v1/videos/generations"   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"   -d '{"model":"seedance-2.0-fast","prompt":"一只猫在窗台上看雨","size":"720x1280","duration":10}'
 # -> {"id":"video_xxx","status":"queued","model":"seedance-2.0-fast","prompt":"..."}
 
-# 2) 轮询（建议 3~5 秒一次）
+# 2) 每 3～5 秒查询一次
 curl -s "$BASE/v1/videos/video_xxx" -H "Authorization: Bearer $KEY"
 # -> queued -> processing -> completed（带 video_url）
 
-# 3) 拿视频：video_url 直接下载，或用内容端点
-curl -sO "$BASE/videos/<文件名>.mp4"
+# 3) 下载：直接下载 video_url，或使用内容接口
 curl -s "$BASE/v1/videos/video_xxx/content" -H "Authorization: Bearer $KEY" -o out.mp4
 ```
 
-要点：**提交是异步的**（立刻返回 `queued`），出片要轮询；`video_url` 是本服务转存后的稳定地址，不是 dola 的临时 CDN 链接。
+提交是异步的：接口立即返回 `queued`，视频生成通常需要数分钟，需要轮询查询接口。`video_url` 是本服务的地址（`/videos/<文件>.mp4` 或 `/v/<任务ID>.mp4`），不会因为上游临时链接过期而失效。
+
+### 第 3 步：接入网关或画布工具
+
+| 接入方 | 做法 |
+|---|---|
+| new-api / OpenAI 兼容网关 | Base URL 填服务地址，提交用 `POST /v1/videos/generations` 或 `POST /v1/videos`，查询用 `GET /v1/videos/{id}`，取文件用 `GET /v1/videos/{id}/content`，详见 [6.3](#63-接进-new-api--openai-兼容网关) |
+| 画布工具（Sora 风格 multipart） | 直接调用 `POST /v1/videos/generations`，表单字段见 [3.1](#31-创建视频任务openai-风格) |
+| 火山 Ark 任务式工具 | 使用 [3.7](#37-火山-ark-任务式协议画布工具兼容) 的任一路径前缀 |
+| 浏览器前端直连 | 已默认开启 CORS，来源可用 `DOLA_CORS_ORIGINS` 收紧 |
 
 ### 指定执行方式（chat / work / auto）
 
@@ -83,7 +93,7 @@ Dola 工作模式的单个任务可传 `"video_count": 2`、`"duration": 15`，�
 
 当前服务实测：Seedance 2.0 Fast 的原生 30 秒请求被上游拒绝，回复时长范围为 5～15 秒；同一账号分两次提交 15 秒时，第一条成功、第二条触发工作模式的 7 天免费额度限制。单任务两条的测试账号也已达免费额度上限，未进入生成，双条结果仍待有可用额度时验收。测试生成收到周额度拒绝时，按上游给出的恢复时间锁定工作模式，不计入每日聊天额度。
 
-### 0.1 排队与进度（`progress`，给客户端显示用）
+### 排队与进度（`progress`）
 
 `POST /v1/videos`（含 `/v1/videos/generations`）与 `GET /v1/videos/{id}` 的响应里都带一个
 `progress` 对象，客户端可以直接拿 `message` 展示，不用自己猜：
@@ -120,7 +130,7 @@ Dola 工作模式的单个任务可传 `"video_count": 2`、`"duration": 15`，�
 
 服务里有两套**完全独立**的鉴权，不要混用。
 
-### 1.1 客户调用（下游业务用）
+### 1.1 调用接口
 
 ```http
 Authorization: Bearer <API_KEY>
@@ -143,7 +153,7 @@ Key 有两个来源，**先查环境变量、再查数据库**（`server.py::_au
 | `allowed_durations` | 该 Key 允许的时长列表，如 `[5,10]` | 默认全允许 |
 | `expires_at` | 过期时间（Unix 秒） | 不填 = 永不过期 |
 
-> **开发模式**：当 `DOLA_API_KEYS` 为空**且**数据库里没有任何启用的 Key 时，服务**完全不鉴权**（任何调用都放行）。当前线上已经配了 Key，不会进这个模式。
+> **开发模式**：当 `DOLA_API_KEYS` 为空**且**数据库里没有任何启用的 Key 时，服务**完全不鉴权**（任何调用都放行）。正式部署务必至少配置一个 Key。
 
 鉴权失败（`401`）：
 
@@ -152,7 +162,7 @@ Key 有两个来源，**先查环境变量、再查数据库**（`server.py::_au
 | `{"detail":"missing bearer token"}` | 没带 `Authorization`，或 `Bearer ` 后面为空 |
 | `{"detail":"invalid api key"}` | Key 不存在 / 已禁用 / 已过期 |
 
-### 1.2 管理接口（`/api/admin/*`，你自己运维用）
+### 1.2 管理接口（`/api/admin/*`）
 
 管理接口用**会话令牌**（不是 API Key）：
 
@@ -172,10 +182,10 @@ Content-Type: application/json
 | 响应体 | 触发条件 |
 |---|---|
 | `{"detail":"用户名或密码错误"}` | 账号或密码不对 |
-| `{"detail":"请先登录"}` | 没带 `X-Admin-Key`（**注意：浏览器标签页里的令牌是内存态，重启服务后旧标签会一直发空令牌**） |
-| `{"detail":"登录已过期，请重新登录"}` | 令牌失效（默认有效期 7 天，服务重启即失效） |
+| `{"detail":"请先登录"}` | 没带 `X-Admin-Key` |
+| `{"detail":"登录已过期，请重新登录"}` | 令牌失效（有效期 7 天） |
 
-> 会话存在进程内存里，**服务一重启就要重新登录**；前端令牌同时存 `localStorage`，但页面内变量只在加载时读一次 —— 遇到 401 请强刷页面重新登录。
+> 会话保存在数据库中，服务重启或面板一键更新后无需重新登录。
 
 ---
 
@@ -259,7 +269,7 @@ Dola 原片是 720p。创建任务时可以带 `resolution`：`720p`（或不传
 - 高清地址 `/v/<id>-1080p.mp4` 支持 GET 和 HEAD，返回 302 跳到成片。
 - 后台可选「没有 resolution 时按 `size` 判断」（按短边：1080 → 1080p、1440 → 2k、2160 → 4k）；默认不看 `size`，因为很多客户端默认就带 `1920x1080`。
 
-### 2.3 服务级限制（当前线上值）
+### 2.3 服务级限制（默认值）
 
 | 项 | 值 | 说明 |
 |---|---|---|
@@ -274,7 +284,7 @@ Dola 原片是 720p。创建任务时可以带 `resolution`：`720p`（或不传
 
 ---
 
-## 3. 客户接口
+## 3. 调用接口
 
 ### 3.1 创建视频任务（OpenAI 风格）
 
@@ -289,8 +299,8 @@ Content-Type: application/json
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `prompt` | string | ✅ | 提示词，长度 ≥ 1 |
-| `model` | string | | 默认 `seedance-2.0-fast` |
-| `duration` | int | | 5～30；实际合法性由模型决定 |
+| `model` | string | | 默认 `seedance-2.0-fast`，可用值见 `GET /v1/models` |
+| `duration` | int | | 4～30，默认 10；实际可用时长由模型决定，见 2.1 |
 | `seconds` | int | | `duration` 的别名（new-api 插件用） |
 | `duration_seconds` | int | | 同上 |
 | `size` | string | | 见 2.2 映射表 |
@@ -298,8 +308,13 @@ Content-Type: application/json
 | `reference_images` | string[] | | 参考图 URL / data URI，见第 7 节 |
 | `reference_source` | string | 省略 = 有参考图时 `ai_generated`、否则 `unspecified`（`DOLA_DEFAULT_REFERENCE_SOURCE`） | `ai_generated` 时提交前附加“参考图人物由 AI 生成”的来源说明，不改写返回的 `prompt`；显式 `unspecified` 关闭。`ai_generated` 但无参考图或非法值返回 422；不保证通过审核。JSON、multipart 和 Ark 顶层字段均支持。 |
 | `image_url` / `image` / `input_image` / `input_images` | 任意 | | 参考图的兼容写法 |
+| `resolution` | string | | `720p`（默认）/ `1080p` / `2k` / `4k`，见 2.2.1 |
+| `execution_mode` | string | | `auto`（默认）/ `chat` / `work`，见「指定执行方式」 |
+| `video_count` | int | | `1`（默认）或 `2`；`2` 仅用于 Dola 工作模式 15 秒 |
 
 多余字段会被忽略（不会 422），方便各种网关直接转发。
+
+也可以用 `multipart/form-data` 提交（Sora / 画布风格）：`model`、`prompt`、`seconds`（或 `duration`）、`size`、`ratio`、`resolution`、`execution_mode`、`reference_source` 为文本字段；参考图放在 `image[]` / `image` / `input_image` / `first_frame` / `last_frame` 文件字段，或在同名字段里填图片 URL。`video[]`、`audio[]` 暂不支持，会被忽略。
 
 响应 `200`：
 
@@ -350,7 +365,10 @@ Authorization: Bearer <API_KEY>
 | 字段 | 说明 |
 |---|---|
 | `status` | `queued` / `processing` / `completed` / `failed` |
-| `video_url` | 仅 `completed` 时有值；指向**本服务转存**的静态文件（稳定地址，不是 dola 临时 CDN） |
+| `video_url` | 仅 `completed` 时有值；本服务地址 `/videos/<文件>.mp4`（服务端已下载）或 `/v/<任务ID>.mp4`（每次访问 302 到刷新后的上游直链），都可长期使用 |
+| `videos` | 多条视频时的列表，每项含地址和实际时长；单条时可忽略，以 `video_url` 为准 |
+| `progress` | 排队与进度，见「排队与进度」 |
+| `resolution` / `upscale_note` | 服务端识别出的分辨率档位与超分说明，见 2.2.1 |
 | `error` | 仅 `failed` 时有值，是最末一次失败的原因（最多 500 字） |
 | `execution_mode` | 实际执行方式 `chat` / `work`；豆包 `auto` 任务派到账号之前为 `auto` |
 | `failure_code` | 失败错误码（字符串）。上游视频工具明确失败（`status=5`）时为它的非零 `fail_code`；`429` 表示本服务判定号池额度或次数已用完；未知为 `null` |
@@ -369,9 +387,9 @@ GET /v1/videos/{task_id}/content
 Authorization: Bearer <API_KEY>
 ```
 
-- `200` → 二进制流（`Content-Type: video/mp4`），服务端 120 秒超时内从转存地址读取。
+- `200` → 二进制流（`Content-Type: video/mp4`）；直链交付的任务返回 `302` 跳到上游直链，客户端跟随跳转即可。
 - `409 {"detail":"video not ready"}` → 还没 completed。
-- `502 {"detail":"failed to fetch video from upstream"}` → 转存文件读取失败。
+- `502 {"detail":"failed to fetch video from upstream"}` → 视频文件读取失败。
 - `404 {"detail":"task not found"}` → 任务不存在或不属于该 Key。
 
 ### 3.5 模型列表
@@ -380,6 +398,8 @@ Authorization: Bearer <API_KEY>
 GET /v1/models        # 无需鉴权
 ```
 
+返回 Dola 视频模型、豆包视频模型和豆包生图模型，例如：
+
 ```json
 {"object":"list","data":[
   {"id":"seedance-2.0-fast","object":"model","owned_by":"dola-pool","created":0},
@@ -387,7 +407,8 @@ GET /v1/models        # 无需鉴权
   {"id":"doubao-seedance-2.0-mini","object":"model","owned_by":"dola-pool-doubao","created":0},
   {"id":"doubao-seedance-2.0-fast","object":"model","owned_by":"dola-pool-doubao","created":0},
   {"id":"doubao-seedance-2.0","object":"model","owned_by":"dola-pool-doubao","created":0},
-  {"id":"doubao-seedance-2.5","object":"model","owned_by":"dola-pool-doubao","created":0}
+  {"id":"doubao-seedance-2.5","object":"model","owned_by":"dola-pool-doubao","created":0},
+  {"id":"doubao-seedream-5.0-flash","object":"model","owned_by":"dola-pool-doubao","created":0}
 ]}
 ```
 
@@ -400,20 +421,17 @@ GET /health           # 无需鉴权
 ```json
 {
   "ok": true,
-  "accounts": [{"name":"acc1","status":"healthy","…":"…"}],
-  "pool": {
-    "account_count": 1, "healthy_count": 1, "standby_count": 0,
-    "checking_count": 0, "unsigned_count": 0, "cooldown_count": 0,
-    "expired_count": 0, "open_accounts": 0, "inflight": 0, "jobs_today": 0,
-    "isolation": {"ok": true, "account_proxy_enabled": true, "…":"…"}
-  },
+  "version": "2.8.9",
+  "accounts": [{"account":"acc1","used_today":0,"limit":4,"rate_limited":false,"quota_blocked":false,"…":"…"}],
+  "pool": {"account_count": 1, "healthy_count": 1, "inflight": 0, "…":"…"},
+  "queue": {"queued": 0, "running": 0, "workers": 0, "typical_seconds": 260, "eta_text": "约 4 分钟"},
   "available": true,
   "pending_tasks": 0,
   "max_pending_tasks": 100
 }
 ```
 
-下游可以用它做**容量探测**：`available=false` 或 `pool.healthy_count=0` 时先别提交（虽然提交也会得到 429/503，但一次探测比多次失败请求便宜）。
+调用方可以用它做**容量探测**：`available=false` 或 `pool.healthy_count=0` 时先别提交（虽然提交也会得到 429/503，但一次探测比多次失败请求便宜）。
 
 ### 3.7 火山 Ark 任务式协议（画布工具兼容）
 
@@ -470,7 +488,13 @@ GET {前缀}/{task_id}
 GET /videos/<文件名>.mp4      # 无需鉴权
 ```
 
-即 `video_url` 指向的地址，由 FastAPI 静态目录 `downloads/` 提供。
+服务端下载交付时 `video_url` 指向这里（`DOLA_DOWNLOAD_DIR` 目录）；生图结果也在这里。
+
+```http
+GET /v/<任务ID>.mp4           # 无需鉴权，支持 HEAD
+```
+
+直链交付时 `video_url` 指向这里，每次访问 302 到刷新后的上游直链；`/v/<任务ID>-1080p.mp4`（或 `-2k` / `-4k`）是超分结果。
 
 ---
 
@@ -497,7 +521,7 @@ GET /videos/<文件名>.mp4      # 无需鉴权
 
 ## 5. 错误码总表
 
-### 客户接口
+### 调用接口
 
 | HTTP | `detail` 文案（原文） | 含义与处理 |
 |---|---|---|
@@ -512,11 +536,11 @@ GET /videos/<文件名>.mp4      # 无需鉴权
 | `422` | `dola 自 2026-10-12 起单条视频最长 15 秒，30 秒无法直接生成…` | `DOLA_30S_MODE=reject`（默认）时请求 30 秒 |
 | `422` | `参考图片最多 30 张` / `参考文件不是有效图片` / `参考图片只支持 http/https 公网 URL` / `参考图片 URL 指向内网或保留地址` / `参考图片超过单文件大小限制` | 参考图校验失败 |
 | `422` | pydantic 校验错误（如缺 `prompt`） | 请求体字段不合法 |
-| `429` | `账号限流：所有已开启调度的账号均已达到 Dola 每日视频上限，请明天再试` | 号池当天额度用尽，明天（东京时间 0 点）恢复 |
+| `429` | `账号限流：所有已开启调度的账号均已达到 Dola 每日视频上限，请明天再试` | 号池当天额度用尽，UTC 0 点（北京时间 8 点）恢复 |
 | `429` | `积分不足：所有已开启调度的账号都没有足够积分，请等待额度刷新` | 号池积分不足 |
 | `429` | `API Key 今日额度已用完（N 个任务）` | 该 Key 的 `daily_limit` 用完 |
 | `429` | `待处理任务已达到服务上限（100）` | 服务端队列满，稍后重试 |
-| `502` | `failed to fetch video from upstream` | 内容端点取流转存文件失败 |
+| `502` | `failed to fetch video from upstream` | 内容接口读取视频文件失败 |
 | `503` | `no account in pool` | 号池没有任何账号（运维告警项） |
 
 ### 管理接口
@@ -618,7 +642,7 @@ open("out.mp4", "wb").write(requests.get(url, timeout=120).content)
 | 约束 | 值 |
 |---|---|
 | 最多张数 | 30（`DOLA_REFERENCE_IMAGE_MAX_COUNT`） |
-| 单张大小 | ≤ 15 MB（`DOLA_REFERENCE_IMAGE_MAX_BYTES`） |
+| 单张大小 | ≤ 20 MB（`DOLA_REFERENCE_IMAGE_MAX_BYTES`） |
 | 形式 | `http(s)://` 公网 URL，或 `data:image/...;base64,...` |
 | 禁止 | 内网/环回/保留地址、URL 里带用户名密码、非图片内容 |
 | 超时 | 拉取 60 秒（`DOLA_REFERENCE_DOWNLOAD_TIMEOUT`） |
@@ -630,16 +654,16 @@ open("out.mp4", "wb").write(requests.get(url, timeout=120).content)
 ## 8. FAQ
 
 **Q：`video_url` 会过期吗？**
-不会 —— 出片后服务会把文件转存到本地 `downloads/`，返回的是 `https://your-domain/videos/xxx.mp4`（`DOLA_PUBLIC_BASE` 拼接）。注意：管理端删除该任务时会连同文件一起删（`DELETE /api/admin/videos/{id}`）。
+不会。地址由 `DOLA_PUBLIC_BASE` 拼接：服务端下载交付时是 `/videos/xxx.mp4`，直链交付时是 `/v/<任务ID>.mp4`，后者每次访问都会换成刷新后的上游直链。任务记录按 `DOLA_TASK_RETENTION_DAYS`（默认 14 天）保留，管理端删除任务时文件一并删除。
 
 **Q：为什么提交后一直是 `queued`？**
-服务端全局并发只有 3，账号每日额度也有限，任务会排队；只要 `status` 在变或队列在减少就是正常的。用 `GET /health` 的 `pending_tasks` 观察积压。
+`queued` 表示还没分到空闲账号或并发名额。账号每日额度有限，任务会排队；只要 `progress.position` 在减少就是正常的。用 `GET /health` 的 `queue` 观察积压。
 
 **Q：为什么同样的请求有时 429？**
-三种情况：号池当天额度全用尽、号池积分不足、队列满。前两种等东京时间 0 点恢复或加号；第三种过一会儿重试。文案会明确告诉你是哪一种。
+三种情况：号池当天额度全用尽、号池积分不足、队列满。前两种等 UTC 0 点（北京时间 8 点）恢复或加号；第三种过一会儿重试。文案会明确告诉你是哪一种。
 
 **Q：能不能指定用哪个账号出片？**
-客户接口不能。账号选择由号池内部按健康度/额度/代理隔离自动调度（管理端有 `route` 预览接口）。
+调用接口不能。账号选择由号池内部按健康度/额度/代理隔离自动调度（管理端有 `route` 预览接口）。
 
 **Q：30 秒有什么额外注意？**
 dola 自 2026-10-12 起对 30 秒请求回「只支持 4～15 秒，按 15 秒生成」，但实际仍按 30 秒出片（2026-10-14 实测 4 单都是 30.08 秒）。服务端按 `DOLA_30S_MODE` 处理：默认 `reject`，提交时直接返回
@@ -651,12 +675,14 @@ dola 自 2026-10-12 起对 30 秒请求回「只支持 4～15 秒，按 15 秒�
 **Q：能不能出 4～30 秒里任意时长？**
 默认不行：只认原生档位 `5/10/15/30`（`DOLA_NATIVE_DURATION_MAX=0`）。要放开就把 `DOLA_NATIVE_DURATION_MAX` 设成 15 / 20 / 30 —— 非原生时长**只能走 `seedance-2.5`**，且**原生档位永远放行**（把上限设成 15 也不会把 30 秒夹成 15 秒）。上游对号池回的话术是「4到15秒 / 超出了单条生成范围」，所以建议一档一档试；出问题把变量改回 `0` 即可，不用回滚代码。
 
-**Q：我要自己接一个调用方，Key 从哪来？**
-管理面板 → 「API 密钥」标签页创建，可设每日额度/并发/允许时长/过期时间；也可以让运维加到 `DOLA_API_KEYS` 环境变量里（这类 Key 不受限，慎用）。
+**Q：Key 从哪来？**
+管理面板 →「API 密钥」创建，可设每日额度、并发、允许时长和过期时间；也可以加到 `DOLA_API_KEYS` 环境变量里（这类 Key 不受限，慎用）。
 
 ---
 
 ## 附录 A：管理接口一览
+
+管理接口供管理面板使用，不在 `/docs` 中列出。
 
 所有路径都需要 `X-Admin-Key: <SESSION_TOKEN>`（除 `/api/admin/login`）。
 
@@ -737,122 +763,7 @@ dola 自 2026-10-12 起对 30 秒请求回「只支持 4～15 秒，按 15 秒�
 
 ---
 
-## 附录 B：环境变量（当前线上实际值）
-
-由宝塔「Python项目 → 设置 → 环境变量」注入（唯一事实来源）。
-
-### 服务与对外
-
-| 变量 | 当前值 | 说明 |
-|---|---|---|
-| `DOLA_HOST` / `DOLA_PORT` | `0.0.0.0` / `8000` | 监听地址（只对 nginx 暴露） |
-| `DOLA_PUBLIC_BASE` | `https://your-domain` | `video_url` 拼接基址，必须客户端可达 |
-| `DOLA_API_KEYS` | `sk-dola-…`（1 个） | 环境变量 Key，逗号分隔；**不受额度限制** |
-| `DOLA_ADMIN_KEY` | 已设置但**不生效** | 历史遗留字段：`config.ADMIN_KEY` 在当前代码里没有任何引用，管理接口只认登录会话令牌（见 1.2）——别指望用它当静态管理密钥 |
-
-### 并发与队列
-
-| 变量 | 当前值 |
-|---|---|
-| `DOLA_MAX_CONCURRENCY` | `0`（不限并发） |
-| `DOLA_MAX_PENDING_TASKS` | `100` |
-| `DOLA_VIDEO_TIMEOUT` | `300` |
-
-### 号池与额度
-
-| 变量 | 当前值 |
-|---|---|
-| `DOLA_DAILY_LIMIT` | `4`（每号每日点数） |
-| `DOLA_30S_MODE` | `reject`（30 秒直接拒绝；`pair` = 两段 15 秒拼接；`native` = 原样提交） |
-| `DOLA_ALLOW_30S_PAIR` | `0`（旧变量；未设 `DOLA_30S_MODE` 时 `1` 等同 `pair`） |
-| `DOLA_NATIVE_DURATION_MAX` | `0`（关闭任意时长；>0 时才允许非原生时长，建议 15 → 20 → 30 分级放开） |
-| `DOLA_LIMIT_RESET_TZ` / `DOLA_LIMIT_RESET_HOUR` | `UTC` / `0` |
-
-### 代理与出口
-
-| 变量 | 当前值 | 说明 |
-|---|---|---|
-| `DOLA_PROXY` | 空 | 全局兜底代理；空 = 直连（号级代理优先） |
-| `DOLA_ISOLATE_SHARED_EGRESS` | `0` | 是否强制每号独立出口 |
-| `DOLA_EXTRACT_TIMEOUT` / `DOLA_EXTRACT_NODE_TTL` | 默认 `30` / `300` | 节点提取与存活时长 |
-| `DOLA_DYNAMIC_ROTATE_MIN_INTERVAL` / `DOLA_DYNAMIC_STICKY_TTL` | 默认 `60` / `0` | 换 IP 间隔 / session 有效期 |
-
-### 上游协议与浏览器
-
-| 变量 | 当前值 | 说明 |
-|---|---|---|
-| `DOLA_PURE_API` | `1` | cookie 号走纯 API（**需要 Node.js**，见附录 C）。⚠️ **纯 API 失败不回退浏览器**：`source=cookie` 的号直接抛真实错误，只有 login 号才走浏览器/扩展路径 |
-| `DOLA_PURE_REGION` / `DOLA_PURE_PC_VERSION` | `JP` / `3.33.11` | 上游区域与客户端版本 |
-| `DOLA_PURE_REMOVE_WATERMARK` | `0` | 第三方无水印解析接口（默认关闭；成片仍用 dola 自带的无水印直链） |
-| `DOLA_HEADLESS` | `1` | 浏览器无头；有头路径由 `xvfb-run` 提供显示 |
-| `DOLA_EXTENSION_DIR` / `DOLA_EXTENSION_ENABLED` | `…/extensions/dola30` / `1` | 30 秒/无水印扩展 |
-| `PLAYWRIGHT_BROWSERS_PATH` | `/www/wwwroot/stable-dola-pool/.browsers` | Chromium（patchright）内核位置 |
-
-### 参考图与存储
-
-| 变量 | 当前值 |
-|---|---|
-| `DOLA_REFERENCE_IMAGE_MAX_COUNT` | `30` |
-| `DOLA_REFERENCE_IMAGE_MAX_BYTES` | `15728640`（15 MB） |
-| `DOLA_REFERENCE_DOWNLOAD_TIMEOUT` | `60` |
-| `DOLA_DB_PATH` / `DOLA_POOL_DB_PATH` | `tasks.db` / `pool_usage.db`（项目目录内） |
-| `DOLA_DOWNLOAD_DIR` | `downloads` |
-
----
-
-## 附录 C：运维速查
-
-```bash
-# —— 服务状态（宝塔面板里也可以点按钮）——
-sudo -i                                    # 全部以 root 执行
-cd /www/wwwroot/stable-dola-pool
-ss -lntp | grep 8000                       # 端口在听 = 进程在跑
-curl -s http://127.0.0.1:8000/health       # 号池状态
-
-# —— 日志 ——
-tail -f /www/wwwlogs/python/stable-dola-pool/error.log     # 应用日志
-tail -f /www/wwwlogs/stable-dola-pool.log                  # nginx 访问日志
-
-# —— 重启（推荐用面板：网站 → Python项目 → stable-dola-pool → 重启）——
-/www/server/python_project/vhost/scripts/stable-dola-pool_cmd.sh   # 启动脚本
-# 面板守护任务每 120 秒检查一次，异常退出会自动拉起
-
-# —— 系统依赖（重装/迁移时别漏）——
-dnf install -y nodejs              # 纯 API 签名器需要 node（缺了会导致"验证失败/出片失败"）
-dnf install -y xorg-x11-server-Xvfb python3-devel nss atk cups-libs libdrm \
-               libXcomposite libXdamage libXrandr mesa-libgbm alsa-lib pango gtk3
-
-# —— 号池 cookie 变更后 ——
-vi /www/wwwroot/stable-dola-pool/cookies.txt   # 一行一个
-# 或面板「账号管理 → 批量添加 → Cookie 头文本」导入
-```
-
-**排障顺序**（照着这条链走，能覆盖绝大多数问题）：
-
-1. `GET /health` → `accounts` 数量与状态（`healthy/expired/cooldown/unsigned`）。
-2. `POST /api/admin/accounts/{name}/probe-ip` → 出口是不是你绑的代理（还是回落直连）。
-3. `POST /api/admin/accounts/{name}/verify` → 登录态；失败时看服务器有没有 `node`（纯 API 签名依赖）。
-4. `GET /api/admin/proxies/{id}/nodes` → 动态代理节点池是否为空/节点是否被判死。
-
-**已知坑（都在代码里，改号池时注意）**：
-
-- 删除账号**不会**清理它在 `account_proxy` / `proxy_sessions` 里的绑定与节点占用，残留会占着节点导致其它号"明明绑了代理却走直连"（需要手工清或修 `delete_account`）。
-- `verify_account` 会把失败原因丢掉（面板只显示"验证失败"），排查要么看日志要么用上面的探针脚本。
-- 管理会话在进程内存里，重启后所有已登录的浏览器标签都要重新登录。
-
----
-
-## 附录 D：与旧版文档的差异
-
-本文档取代了此前那份旧版接口文档 —— 它写的是**上一台服务器**（直连 8000 端口、systemd、`/opt/stable-dola-pool`、Python 3.12），已不适用。主要差异：
-
-| 项 | 旧（API.md） | 现（本文档） |
-|---|---|---|
-| 地址 | `http://旧服务器IP:8000`（直连 8000） | `https://your-domain`（nginx 80 反代；8000 不对公网开放） |
-| 运行环境 | Python 3.12 venv | Python 3.11.6 venv + **Node.js 20（新增依赖，纯 API 签名用）** |
-| 日志 | `/var/log/dola-pool*.log` | `/www/wwwlogs/python/stable-dola-pool/error.log` |
-| 版本 | `2.0.5` | 见 `CHANGELOG.md`（画布直连/参考图落盘/签名器加固/30 秒本地拼接/存储防线） |
-
+## 附录 B：管理接口补充说明
 
 ### 账号 Cookie 导出与初始代理选择
 
@@ -879,3 +790,77 @@ Dola 2.0 的 15 秒和两段拼接的 30 秒任务支持浏览器只读取回。
 ### AI 对话判断
 
 管理面板的「设置 → AI 代答」同时用于豆包、Dola 普通聊天与工作模式的未识别回复。AI 返回受约束的回复、换号、等待或结束判断，程序记录原因与原文；已接单或生成中的会话保持只读，后台取回也不发送代答。AI 判断为内容审核拒绝时直接结束。每会话最多对未知回复判断 3 次，每任务最多因 AI 判断换号 2 次，两段工作模式视频共用此上限；异常暂停默认 30 分钟，保留登录态与额度记录。固定账号「测试生成」只记录暂停与失败，不自动换号。API 客户不需要增加请求字段。
+
+---
+
+## 附录 C：常用环境变量
+
+下表为代码默认值，实际值以部署时的环境变量为准（Docker 部署见 `.env`，systemd 部署见服务的 EnvironmentFile）。
+
+### 服务与对外
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `DOLA_PORT` | `8000` | 监听端口，建议只对反向代理开放 |
+| `DOLA_PUBLIC_BASE` | `http://127.0.0.1:8000` | `video_url` 的拼接基址，必须是调用方可访问的地址 |
+| `DOLA_API_KEYS` | 空 | 环境变量 Key，逗号分隔；**不受额度限制** |
+| `DOLA_CORS_ORIGINS` | `*` | 允许的跨域来源，逗号分隔 |
+| `DOLA_VIDEO_DELIVERY` | `download` | `download` = 服务端下载后交付 `/videos/…`；`link` = 交付 `/v/<任务ID>.mp4` 直链 |
+| `DOLA_TASK_RETENTION_DAYS` | `14` | 任务记录保留天数 |
+
+### 并发与队列
+
+| 变量 | 默认值 |
+|---|---|
+| `DOLA_MAX_CONCURRENCY` | `0`（不限并发） |
+| `DOLA_MAX_PENDING_TASKS` | `100` |
+| `DOLA_VIDEO_TIMEOUT` | `300` |
+| `DOLA_PURE_TIMEOUT` | `900` |
+| `DOLA_TASK_DEADLINE` | `600` |
+| `DOLA_WORK_RETRY_SECONDS` | `1800` |
+
+### 号池与额度
+
+| 变量 | 默认值 |
+|---|---|
+| `DOLA_DAILY_LIMIT` | `4`（每号每日点数） |
+| `DOLA_30S_MODE` | 空 = `reject`（30 秒直接拒绝）；`pair` = 两段 15 秒拼接；`native` = 原样提交 |
+| `DOLA_ALLOW_30S_PAIR` | `0`（旧变量；未设 `DOLA_30S_MODE` 时 `1` 等同 `pair`） |
+| `DOLA_NATIVE_DURATION_MAX` | `0`（关闭任意时长；>0 时才允许非原生时长） |
+| `DOLA_LIMIT_RESET_TZ` / `DOLA_LIMIT_RESET_HOUR` | `UTC` / `0` |
+
+### 代理与出口
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `DOLA_PROXY` | `http://127.0.0.1:7890` | 账号未绑定代理时使用的默认代理；设为空则用服务器网络 |
+| `DOLA_EXTRACT_TIMEOUT` / `DOLA_EXTRACT_NODE_TTL` | `30` / `300` | 动态代理节点提取超时与存活时长 |
+| `DOLA_DYNAMIC_ROTATE_MIN_INTERVAL` / `DOLA_DYNAMIC_STICKY_TTL` | `60` / `0` | 换 IP 最小间隔 / session 有效期 |
+
+### 上游协议与浏览器
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `DOLA_PURE_API` | `1` | Cookie 账号走纯 API（需要 Node.js） |
+| `DOLA_PURE_REGION` / `DOLA_PURE_PC_VERSION` | `JP` / `3.33.11` | 上游区域与客户端版本 |
+| `DOLA_HEADLESS` | `1` | 浏览器无头运行 |
+
+### 参考图与存储
+
+| 变量 | 默认值 |
+|---|---|
+| `DOLA_REFERENCE_IMAGE_MAX_COUNT` | `30` |
+| `DOLA_REFERENCE_IMAGE_MAX_BYTES` | `20971520`（20 MB） |
+| `DOLA_REFERENCE_DOWNLOAD_TIMEOUT` | `60` |
+| `DOLA_DEFAULT_REFERENCE_SOURCE` | `ai_generated` |
+| `DOLA_DB_PATH` / `DOLA_POOL_DB_PATH` | `tasks.db` / `pool_usage.db` |
+| `DOLA_DOWNLOAD_DIR` | `downloads` |
+
+---
+
+## 附录 D：排障顺序
+
+1. `GET /health` → `accounts` 中各账号的额度与限流状态，`queue` 中的积压。
+2. `POST /api/admin/accounts/{name}/probe-ip` → 出口是否为绑定的代理。
+3. `POST /api/admin/accounts/{name}/verify` → 登录态；失败时检查服务器是否安装了 Node.js（纯 API 签名依赖）。
+4. `GET /api/admin/proxies/{id}/nodes` → 动态代理节点池是否为空、节点是否被判死。

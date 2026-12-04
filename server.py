@@ -32,6 +32,7 @@ from compress import GzipTextMiddleware
 from pydantic import BaseModel, Field
 
 import config
+import openapi_docs
 import cred_store
 import failure_text
 import upstream_error
@@ -4714,6 +4715,9 @@ async def admin_key_delete(key: str, x_admin_key: str | None = Header(default=No
     store.delete_key(key)
     return {"ok": True}
 
+
+# /docs 与 /openapi.json 只列调用接口（管理接口照常可用，只是不进文档）
+openapi_docs.install(app, APP_VERSION, request_models=(VideoGenRequest, ImageGenRequest))
 
 # 面板单文件前端（放最后，保证上面的路由优先）
 app.mount("/", StaticFiles(directory="web", html=True), name="web")
