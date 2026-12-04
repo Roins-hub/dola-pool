@@ -129,7 +129,54 @@ def test_plain_assistant_reports_route_failure_without_claiming_quota_or_plan(tm
     from generation_errors import VideoSkillUnavailableError
     assert isinstance(caught.value, VideoSkillUnavailableError)
     assert caught.value.generation_started is False
-    assert not calls and not dp.replies and not dp.downloaded
+    # 以提问收尾的才请 AI 判断；AI 不是「回复」时照旧结束，不代答
+    assert bool(calls) == (enabled and text.endswith('？'))
+    assert not dp.replies and not dp.downloaded
+
+
+ACC156 = ('✅ 视频生成提示词（可直接复制）\n> 16:9，时长5秒，电影感写实镜头，清晨湖面，一只白鹭低飞掠过\n'
+          '你现在是要我直接帮你发起这个视频生成吗?')
+PLAIN = {'agent_name':'豆包','use_creation':'0','has_video_gen':'0'}
+
+
+@pytest.mark.parametrize('text,expected', [
+    (ACC156, True),
+    ('需要我现在帮你生成这个视频吗？', True),
+    ('要不要我直接开始生成？', True),
+    ('要不要我再帮你优化一版视频生成提示词？', False),
+    ('我目前无法发起视频生成，可以给你提示词。', False),
+    ('本次使用Seedance生成。以下是最终提示词，要不要中文版？', False),
+])
+def test_creation_offer_wording(text, expected):
+    import doubao_gen
+    assert doubao_gen.wants_creation_confirmation(text) is expected
+
+
+@pytest.mark.parametrize('enabled',[True,False])
+def test_plain_assistant_offering_to_launch_gets_confirmed(tmp_path, monkeypatch, enabled):
+    # 2026-12-04 acc156：豆包给出提示词后问「要我直接帮你发起这个视频生成吗」，被误判为视频技能未生效
+    calls = stub_ai(monkeypatch, decision('stop','other',ACC156))
+    monkeypatch.setattr(r,'enabled',lambda:enabled)
+    dp = _FakeDP([(0,ACC156,[],PLAIN),(1,FREE_ACCEPTED,[])], vid_after=1)
+    result = bounded_gen(monkeypatch,tmp_path,dp)
+    assert result['site'] == 'doubao' and dp.replies == ['确认生成'] and not calls
+
+
+def test_plain_question_is_answered_once_by_ai(tmp_path, monkeypatch):
+    text = '提示词已经写好了，你想现在就用它出片吗？'
+    calls = stub_ai(monkeypatch, decision('reply','other',text,reply='是的，请直接生成视频'))
+    dp = _FakeDP([(0,text,[],PLAIN),(1,FREE_ACCEPTED,[])], vid_after=1)
+    result = bounded_gen(monkeypatch,tmp_path,dp)
+    assert result['site'] == 'doubao' and dp.replies == ['是的，请直接生成视频'] and len(calls) == 1
+
+
+def test_plain_reply_after_ai_answer_keeps_conversation(tmp_path, monkeypatch):
+    text = '提示词已经写好了，你想现在就用它出片吗？'
+    stub_ai(monkeypatch, decision('reply','other',text,reply='是的，请直接生成视频'))
+    dp = _FakeDP([(0,text,[],PLAIN),(1,'好的，这是另一版提示词。',[],PLAIN)])
+    with pytest.raises(TimeoutError, match='确认回复被普通对话接走'):
+        bounded_gen(monkeypatch,tmp_path,dp)
+    assert dp.replies == ['是的，请直接生成视频'] and not dp.downloaded
 
 
 def test_plain_assistant_reply_stops_dispatch_without_disabling_the_account(tmp_path, monkeypatch):

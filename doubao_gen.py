@@ -295,10 +295,21 @@ def reference_failure(text: str) -> str:
     return text[-1200:] if any(re.search(pattern, value) for pattern in patterns) else ""
 
 
+_NOT_A_VIDEO = r"(?!提示词|脚本|方案|文案|指令)"
+
+
 def wants_creation_confirmation(text: str) -> bool:
+    """普通助手问「要不要/要我…生成视频」「要我直接帮你发起这个视频生成吗」：回「确认生成」。"""
     value = _compact(text)
-    return (not re.search(r"(?:无法|不能|没办法|不支持).{0,12}(?:生成|导出).{0,6}视频", value)
-            and bool(re.search(r"(?:要不要|是否|需要我|可以.{0,8}直接).{0,24}生成.{0,8}视频(?!提示词|脚本|方案)", value)))
+    if re.search(r"(?:无法|不能|没办法|不支持).{0,12}(?:(?:生成|导出|发起).{0,6}视频|视频.{0,4}生成)", value):
+        return False
+    return bool(re.search(
+        r"(?:要不要|是否|需要我|要我|可以.{0,8}直接).{0,24}"
+        r"(?:生成.{0,8}视频|视频.{0,4}生成|(?:发起|开始|启动|提交)(?:这个|这条|该)?生成)" + _NOT_A_VIDEO, value))
+
+
+def ends_with_question(text: str) -> bool:
+    return bool(re.search(r"[?？吗呢][\s*）)」”]*$", (text or "").strip()))
 
 
 def creation_reference_error(messages: list[dict], has_images: bool) -> str:
@@ -870,6 +881,21 @@ def generate_doubao_video(
                             plain_seen.add(m["index"])
                             handled.discard(m["index"])
                             continue
+                        # 普通助手以提问收尾（例如问要不要发起生成）：先请 AI 判断，只代答一次；
+                        # 判断不是「回复」或 AI 不可用时，仍按视频技能未生效结束。
+                        if dola_responder.enabled() and ends_with_question(text):
+                            _emit_note_text(on_poll, "豆包：普通对话以提问收尾，正在请 AI 判断")
+                            decision = asyncio.run(responder.decide(text))
+                            reply = (dola_responder.decision_reply(decision, text)
+                                     if decision and decision["action"] == "reply" else None)
+                            if decision:
+                                _emit_note_text(on_poll, f"豆包 AI 判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
+                            if reply:
+                                _reply(dp, session, ctx, headers, conversation_id, text=reply,
+                                       model=upstream_model, duration=duration, ratio=ratio)
+                                creation_confirmation = True
+                                _emit_note_text(on_poll, f"豆包：已 AI 代答：{reply}")
+                                continue
                         raise VideoSkillUnavailableError(
                             f"{account} 豆包由普通对话助手回复，未进入视频创作。上游原文：{text[:1000]}")
                     if looks_like_plan_unavailable(text):
