@@ -926,6 +926,7 @@ class _WorkSession:
         if self.nudges < dola_responder.GENERIC_LIMIT:
             reply = dola_responder.generic_reply(self.ratio, self.duration, self.attachments,
                                                  self.nudges, question)
+            self.responder.note(question, reply)
             self.nudges += 1
             return reply, "通用回复"
         return None, ""

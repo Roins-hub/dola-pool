@@ -1848,7 +1848,9 @@ async function testResponder(){
   btn.disabled=true;fb.textContent='正在测试（用当前填写的内容，最多约 25 秒）…';
   try{
     const r=await api('/api/admin/settings/responder/test',{method:'POST',body});
-    fb.innerHTML='示例追问：<span translate="no">'+esc(r.sample)+'</span><br>模型回复：<strong translate="no">'+esc(r.reply)+'</strong>'
+    fb.innerHTML='示例回复：<span translate="no">'+esc(r.sample).replace(/\n/g,'<br>')+'</span>'
+      +'<br>AI 判断：<strong>'+esc(r.action||'')+'</strong>'+(r.reason?'（'+esc(r.reason)+'）':'')
+      +(r.reply?'<br>将回复：<strong translate="no">'+esc(r.reply)+'</strong>':'')
       +(r.saved?'':'<br>测试通过，点「保存」后生效。');
   }catch(e){if(e.message!=='unauthorized')fb.textContent='测试失败：'+e.message;}
   finally{btn.disabled=false;}

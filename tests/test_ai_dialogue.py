@@ -73,11 +73,13 @@ def test_structured_call_sends_task_context_without_transport_secrets():
     sess = Session(FakeResp(200, {'choices': [{'message': {'content': json.dumps(decision())}}]}))
     out, why = _run(r.ai_decision_detail(text, '16:9', 15, 2, prompt='小猫睡觉',
                                         model='Seedance 2.0 Fast', site='豆包', settings=settings, session=sess))
-    assert out['reply'] == 'A，保持原分镜' and not why
+    # 回复没要求开始生成时补一句收尾，把对话拉回生成
+    assert out['reply'] == 'A，保持原分镜。请直接开始生成视频，不需要再提问或确认。' and not why
     payload = json.loads(seen[0]['messages'][1]['content'])
     assert payload['original_prompt'] == '小猫睡觉' and payload['reference_images'] == 2
     assert payload['site'] == '豆包' and payload['model'] == 'Seedance 2.0 Fast'
     assert 'secret-session' not in payload['assistant_text'] and 'signature=secret' not in payload['assistant_text']
+    assert payload['history'] == []
 
 
 def test_decisions_are_bounded_and_identical_text_is_not_sent_twice(monkeypatch):
@@ -356,3 +358,41 @@ def test_pure_generic_failure_can_be_judged_as_a_question_and_answered(monkeypat
     monkeypatch.setattr(dp.time, 'sleep', lambda seconds: None)
     out = dp.wait_for_video(None, {}, 'conv1', on_pending=lambda poll: _run(asyncio.to_thread(callback, poll)))
     assert out.status == 'succeeded' and len(calls) == len(sent) == 1
+
+
+@pytest.mark.parametrize('reply,expected', [
+    ('确认，按上面的要求直接开始生成视频。', '确认，按上面的要求直接开始生成视频。'),
+    ('不需要提示词，请直接按上面的提示词生成视频。', '不需要提示词，请直接按上面的提示词生成视频。'),
+    ('这是一条新的请求，请重新生成一条新的视频。', '这是一条新的请求，请重新生成一条新的视频。'),
+    ('A，保持原分镜', 'A，保持原分镜。请直接开始生成视频，不需要再提问或确认。'),
+    ('风格按你的理解处理即可。', '风格按你的理解处理即可。请直接开始生成视频，不需要再提问或确认。'),
+])
+def test_ai_reply_always_ends_by_asking_to_generate(reply, expected):
+    assert r.steer(reply) == expected
+
+
+def test_steer_keeps_a_long_reply_within_the_limit():
+    long = '甲' * (r.MAX_REPLY_CHARS - 5)
+    assert r.steer(long) == long
+
+
+def test_history_of_replies_is_sent_with_the_next_decision(monkeypatch):
+    calls = stub_ai(monkeypatch, decision('reply', 'other', QUESTION, reply='不需要提示词，请直接生成视频'))
+    item = r.DialogueResponder(prompt='猫', ratio='16:9', duration=15, site='豆包')
+    item.note('这是提示词，要不要优化？', '确认生成')
+    _run(item.decide(QUESTION))
+    _run(item.decide('第二个问题'))
+    assert calls[0][1]['history'] == [{'assistant': '这是提示词，要不要优化？', 'reply': '确认生成'}]
+    assert [h['reply'] for h in calls[1][1]['history']] == ['确认生成', '不需要提示词，请直接生成视频']
+
+
+def test_history_payload_is_redacted_and_bounded():
+    history = [{'assistant': f'第{i}条 Cookie=secret-session', 'reply': f'回复{i}'} for i in range(8)]
+    out = r._history_payload(history)
+    assert len(out) == 4 and out[-1]['we_replied'] == '回复7'
+    assert all('secret-session' not in h['assistant_said'] for h in out)
+
+
+def test_decision_rules_steer_back_to_generation():
+    for phrase in ('拉回正轨', '不需要提示词', '按你的理解处理即可', '新的请求', 'history', '不得同意付费'):
+        assert phrase in r.DECISION_PROMPT

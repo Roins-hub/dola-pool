@@ -2487,16 +2487,21 @@ async def admin_responder_models(body: ResponderPatch | None = None, x_admin_key
 
 @app.post("/api/admin/settings/responder/test")
 async def admin_responder_test(body: ResponderPatch | None = None, x_admin_key: str | None = Header(default=None)):
-    """用一句示例追问试一下 AI 代答，返回它会回的话（不发给 dola）。
+    """用一条示例回复试一下 AI 代答的判断，返回它会怎么处理、会回什么（不发给 dola / 豆包）。
 
     用面板里当前填的内容测试（没填的项沿用已保存的值），不保存；不要求已开启。"""
     _admin_auth(x_admin_key)
     settings = _responder_form_settings(body)
-    sample = "この動画はすでに生成されています。追加の生成や調整が必要な場合はお知らせください。"
-    reply, why = await dola_responder.ai_reply_detail(sample, "16:9", 10, 1, settings=settings)
-    if not reply:
+    sample = ("这是为你整理好的视频提示词，可直接复制使用：\n清晨的湖面薄雾缭绕，一只白鹭贴着水面低飞，16:9，10秒。\n"
+              "要不要我再帮你补一版负面提示词，或者写一个英文版？")
+    decision, why = await dola_responder.ai_decision_detail(
+        sample, "16:9", 10, 0, prompt="清晨的湖面薄雾缭绕，一只白鹭贴着水面低飞", model="Seedance 2.0",
+        site="豆包", settings=settings)
+    if not decision:
         raise HTTPException(422 if not dola_responder.configured(settings) else 502, why)
-    return {"sample": sample, "reply": reply, "saved": settings == dola_responder.SETTINGS}
+    return {"sample": sample, "action": dola_responder.DECISION_ACTIONS[decision["action"]],
+            "reply": decision.get("reply") or "", "reason": decision.get("reason") or "",
+            "saved": settings == dola_responder.SETTINGS}
 
 
 @app.post("/api/admin/tasks/{task_id}/upscale")

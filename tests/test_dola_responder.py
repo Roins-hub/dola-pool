@@ -147,14 +147,18 @@ def test_test_endpoint_uses_the_unsaved_form_values(tmp_path, monkeypatch):
     monkeypatch.setattr(server, 'store', TaskStore(str(tmp_path / 'tasks.db')))
     monkeypatch.setattr(server, '_admin_auth', lambda key: None)
     seen = {}
-    async def fake_detail(text, ratio, duration, attachments, *, settings=None, session=None):
+    async def fake_detail(text, ratio, duration, attachments, *, settings=None, **kwargs):
         seen.update(settings)
-        return '这是一条新的请求，请按 16:9 重新生成。', ''
-    monkeypatch.setattr(server.dola_responder, 'ai_reply_detail', fake_detail)
+        seen['kwargs'] = kwargs
+        return {'action': 'reply', 'category': 'other', 'reply': '不需要提示词，请直接生成视频。',
+                'reason': '只给了提示词', 'evidence': ''}, ''
+    monkeypatch.setattr(server.dola_responder, 'ai_decision_detail', fake_detail)
     out = _run(server.admin_responder_test(server.ResponderPatch(
         enabled=False, base_url='https://gw.example/', api_key='sk-typed-1234', model='deepseek'), None))
     assert seen['base_url'] == 'https://gw.example' and seen['api_key'] == 'sk-typed-1234' and seen['model'] == 'deepseek'
-    assert out['reply'] and out['saved'] is False
+    # 测试走真实的判断流程：示例是只给提示词的回复，返回判断和将要发出的回复
+    assert seen['kwargs']['site'] == '豆包' and seen['kwargs']['prompt']
+    assert out['action'] == '回复追问' and out['reply'].startswith('不需要提示词') and out['saved'] is False
     assert not r.configured()                                   # 测试不保存
     with pytest.raises(server.HTTPException):
         _run(server.admin_responder_test(server.ResponderPatch(base_url='gw.example', api_key='k', model='m'), None))

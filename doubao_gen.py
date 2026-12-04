@@ -916,6 +916,7 @@ def generate_doubao_video(
                             _reply(dp, session, ctx, headers, conversation_id,
                                    model=upstream_model, duration=duration, ratio=ratio)
                             creation_confirmation = True
+                            responder.note(text, CONFIRM_REPLY)
                             _emit_note_text(on_poll, "豆包：已确认视频创作，等待创作回执")
                             continue
                         # A completed answer offering only text has no active video task. Give
@@ -930,6 +931,7 @@ def generate_doubao_video(
                             _reply(dp, session, ctx, headers, conversation_id, text=push,
                                    model=upstream_model, duration=duration, ratio=ratio)
                             video_pushed = True
+                            responder.note(text, push)
                             _emit_note_text(on_poll, f"豆包：普通对话只给了提示词，已要求直接生成视频：{push}")
                             continue
                         if video_pushed:
