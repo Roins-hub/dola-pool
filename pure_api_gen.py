@@ -557,7 +557,7 @@ def _dialogue_handler(*, dola, session, ctx, headers, conversation_id, account, 
 
     def handle(poll):
         nonlocal started
-        if not dola_responder.enabled() or getattr(poll, "status", "") == "succeeded":
+        if getattr(poll, "status", "") == "succeeded":
             return
         messages = chain_messages(getattr(poll, "source_data", None))
         bots = [m for m in messages if str(m.get("user_type")) == "2"]
@@ -583,12 +583,20 @@ def _dialogue_handler(*, dola, session, ctx, headers, conversation_id, account, 
             raise CreditError(f"{account} 额度不足：{text[:1000]}")
         if category == "内容拒绝":
             raise UpstreamReplyError(category, text[:1000], generation_started=False, allow_account_retry=False)
-        _emit_note_text(on_poll, "dola：正在请 AI 判断上游回复")
-        decision = asyncio.run(responder.decide(text))
+        decision = None
+        if dola_responder.enabled():
+            _emit_note_text(on_poll, "dola：正在请 AI 判断上游回复")
+            decision = asyncio.run(responder.decide(text))
         if not decision:
-            raise UpstreamReplyError("上游在等待回复",
-                f"AI 判断失败（{responder.last_error}）：{text[:800]}", generation_started=False)
-        _emit_note_text(on_poll, f"dola AI 判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
+            decision = responder.rule(text)
+            if not decision and dola_responder.enabled():
+                raise UpstreamReplyError("上游在等待回复",
+                    f"AI 判断失败（{responder.last_error}）：{text[:800]}", generation_started=False)
+            if not decision:
+                seen[key] = None              # 程序规则认不出：照旧等出片 / 等超时
+                return None
+        who = "程序" if decision.get("by") == "rules" else "AI "
+        _emit_note_text(on_poll, f"dola {who}判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
         if decision['action'] == 'switch_account' and not allow_switch:
             raise UpstreamReplyError(dola_responder.DECISION_CATEGORIES[decision['category']],
                 f"已生成的分段保留，停止重提整单；AI 判断：{decision['reason']}；上游原文：{text[:800]}",
@@ -598,7 +606,7 @@ def _dialogue_handler(*, dola, session, ctx, headers, conversation_id, account, 
             if not _chat_reply(dola=dola, session=session, ctx=ctx, headers=headers,
                                conversation_id=conversation_id, text=reply, account=account):
                 raise UpstreamReplyError("网络失败", "AI 代答发送失败，已保留原会话", generation_started=False)
-            _emit_note_text(on_poll, f"dola：已 AI 代答：{reply}")
+            _emit_note_text(on_poll, f"dola：已{'程序' if decision.get('by') == 'rules' else ' AI '}代答：{reply}")
         seen[key] = decision['action']
         return decision['action']
     return handle
@@ -893,7 +901,7 @@ def _generate_capped_pair(*, dola, session, ctx, headers, account: str, prompt: 
                 stats["segments"] += 1
             pending.append((index, result.conversation_id))
             plan[result.conversation_id] = (time.time(), 0)
-            if dola_responder.enabled():
+            if True:                          # AI 关闭时处理器用程序规则
                 responder = dola_responder.DialogueResponder(prompt=text, ratio=ratio, duration=segment_duration,
                     attachments=len(images or []), model=model)
                 responders[result.conversation_id] = responder
@@ -1415,9 +1423,8 @@ def generate_pure_video(
     deadline = submitted_at + timeout
     responder = dola_responder.DialogueResponder(prompt=prompt, ratio=ratio, duration=duration,
         attachments=len(uploaded_images), model=model)
-    on_pending = (_dialogue_handler(dola=dola, session=session, ctx=ctx, headers=headers,
+    on_pending = _dialogue_handler(dola=dola, session=session, ctx=ctx, headers=headers,
         conversation_id=conversation_id, account=account, responder=responder, on_poll=on_poll)
-        if dola_responder.enabled() else None)
     if on_conversation_id:
         try:
             on_conversation_id(account, conversation_id, deadline)

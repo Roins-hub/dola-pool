@@ -939,6 +939,7 @@ def generate_doubao_video(
                                 f"{account} 已要求豆包直接生成视频，仍由普通对话助手回复，未进入视频创作。上游原文：{text[:1000]}")
                         # 普通助手以提问收尾（例如问要不要发起生成）：先请 AI 判断，只代答一次；
                         # 判断不是「回复」或 AI 不可用时，仍按视频技能未生效结束。
+                        decision = None
                         if dola_responder.enabled() and ends_with_question(text):
                             _emit_note_text(on_poll, "豆包：普通对话以提问收尾，正在请 AI 判断")
                             decision = asyncio.run(responder.decide(text))
@@ -951,6 +952,15 @@ def generate_doubao_video(
                                        model=upstream_model, duration=duration, ratio=ratio)
                                 creation_confirmation = True
                                 _emit_note_text(on_poll, f"豆包：已 AI 代答：{reply}")
+                                continue
+                        if not decision:
+                            # AI 关闭或判断失败：程序规则只催一次（不能生成 / 追问细节 / 让选选项）
+                            ruled = responder.rule(text)
+                            if ruled and ruled["action"] == "reply":
+                                _reply(dp, session, ctx, headers, conversation_id, text=ruled["reply"],
+                                       model=upstream_model, duration=duration, ratio=ratio)
+                                video_pushed = True
+                                _emit_note_text(on_poll, f"豆包：普通对话未开始生成，已程序代答：{ruled['reply']}")
                                 continue
                         raise VideoSkillUnavailableError(
                             f"{account} 豆包由普通对话助手回复，未进入视频创作。上游原文：{text[:1000]}")
@@ -997,19 +1007,25 @@ def generate_doubao_video(
                                model=upstream_model, duration=duration, ratio=ratio)
                         confirms += 1
                         continue
-                    if not accepted and dola_responder.enabled():
-                        _emit_note_text(on_poll, "豆包：正在请 AI 判断上游回复")
-                        decision = asyncio.run(responder.decide(text))
+                    if not accepted:
+                        decision = None
+                        if dola_responder.enabled():
+                            _emit_note_text(on_poll, "豆包：正在请 AI 判断上游回复")
+                            decision = asyncio.run(responder.decide(text))
+                        if not decision:
+                            decision = responder.rule(text)
+                            if not decision and dola_responder.enabled():
+                                raise UpstreamReplyError("上游在等待回复",
+                                    f"豆包未开始生成，AI 判断失败（{responder.last_error}）：{text[:800]}",
+                                    generation_started=False)
                         if decision:
-                            _emit_note_text(on_poll, f"豆包 AI 判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
+                            who = "程序" if decision.get("by") == "rules" else " AI "
+                            _emit_note_text(on_poll, f"豆包{who}判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
                             reply = dola_responder.decision_reply(decision, text)
                             if reply:
                                 _reply(dp, session, ctx, headers, conversation_id, text=reply,
                                        model=upstream_model, duration=duration, ratio=ratio)
-                                _emit_note_text(on_poll, f"豆包：已 AI 代答：{reply}")
-                        else:
-                            raise UpstreamReplyError("上游在等待回复",
-                                f"豆包未开始生成，AI 判断失败（{responder.last_error}）：{text[:800]}", generation_started=False)
+                                _emit_note_text(on_poll, f"豆包：已{who}代答：{reply}")
                 if not replied_any and time.time() - submitted_at > config.NO_ACK_SECONDS:
                     raise TimeoutError(
                         f"豆包 {config.NO_ACK_SECONDS} 秒内没有回应，保留原会话核对，未自动重发")

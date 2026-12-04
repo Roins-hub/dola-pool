@@ -76,6 +76,87 @@ def direct_video_reply(ratio=None, duration=None, attachments=0) -> str:
     return f"{text}，{spec}。" if spec else f"{text}。"
 
 
+RULE_REPLY_LIMIT = 2          # 程序规则每个会话最多代答两次，仍不开始就结束
+_PAY = re.compile(r"升级|开通|会员|付费|购买|套餐|充值|订阅|プラン|購入|subscribe|upgrade|purchase", re.I)
+_CANT = re.compile(
+    r"(?:无法|不能|没办法|没法|不支持|暂不支持|做不到).{0,8}(?:生成|制作|导出|发起|创作|输出).{0,6}(?:视频|影片|动画)|"
+    r"只能(?:为你|给你|帮你)?(?:提供|写|整理|输出|给出).{0,10}(?:文字|提示词|描述|脚本|建议)|"
+    r"(?:動画|ビデオ).{0,8}(?:生成|作成).{0,6}(?:できません|出来ません|できない)|"
+    r"can(?:not|'t)\s+(?:directly\s+)?(?:generate|create|make)\s+(?:the\s+|a\s+)?videos?", re.I)
+_REF_MISSING = re.compile(
+    r"(?:只|仅)(?:收到|上传|检测到|看到|有)了?(?:一|1|两|2)张|(?:没有|未)(?:检测到|收到|看到).{0,8}(?:第二张|另一张|参考图)|"
+    r"请(?:你)?(?:再|重新)上传|画像が(?:1|一)枚しか", re.I)
+_OPTIONS = re.compile(r"(?m)^\s*(?:[A-Da-d]|[1-4])\s*[.．、:：)）]\s*\S")
+_ASKS = re.compile(r"[?？]|吗|呢|请(?:选择|确认|回复|告诉我|说明)|选哪|哪(?:个|种|一)|ですか|ますか|でしょうか|選んで|教えて|"
+                   r"which|would you like|do you want|let me know", re.I)
+
+
+def _rule(action, category, reason, reply=""):
+    return {"action": action, "category": category, "reason": reason, "reply": reply, "evidence": "", "by": "rules"}
+
+
+def _asks(text: str) -> bool:
+    """回复的最后一段在提问（中间顺带一问、末尾又说「正在生成」的不算）。"""
+    tail = re.split(r"\n\s*\n", text.strip())[-1][-160:]
+    return bool(_ASKS.search(tail))
+
+
+def rule_decision(text, ratio=None, duration=None, attachments=0, *, prompt="", round_no=0) -> dict | None:
+    """不用 AI 时的程序判断：目标同 AI 规则——把对话拉回「立即按原请求生成」。
+
+    返回和 AI 判断同样结构的 dict；认不出的话术返回 None（调用方照旧等待或结束）。
+    """
+    from upstream_reply import (ratio_choice_reply, reference_reuse_reply, reply_failure,
+                                start_confirm_reply)
+    value = str(text or "").strip()
+    if not value:
+        return None
+    compact = re.sub(r"[\s*]+", "", value)
+    category = reply_failure(value)
+    if category == "内容拒绝":
+        return _rule("stop", "content", "上游拒绝了这条内容，不能换号或改写绕过")
+    if category == "额度不足":
+        return _rule("switch_account", "quota", "当前账号额度不足")
+    reuse = reference_reuse_reply(value, attachments)
+    if reuse:
+        return _rule("reply", "other", "上游问是否用本次上传的参考图", steer(f"{reuse}，使用本次上传的参考图"))
+    if category == "需要补充信息" or _REF_MISSING.search(compact):
+        return _rule("stop", "missing_input", "上游要求补充素材，不能替用户补或改成少用参考图")
+    if _PAY.search(compact):
+        return None                    # 付费 / 升级：不代答，交给原有逻辑
+    spec = _spec(ratio, duration, attachments)
+    tail = f"，{spec}。" if spec else "。"
+    if says_already_generated(value):
+        return _rule("reply", "other", "上游说已经生成过，说明这是新请求",
+                     generic_reply(ratio, duration, attachments, round_no, value))
+    if _CANT.search(compact):
+        if round_no:
+            return _rule("stop", "other", "已要求直接生成，上游仍说不能生成")
+        return _rule("reply", "other", "上游自称不能生成，要求直接调用视频生成",
+                     "请直接调用视频生成功能，按上面的提示词生成视频，不需要再提问或确认" + tail)
+    if category:
+        return None                    # 其他失败话术（多为临时错误）不代答
+    if round_no:
+        return _rule("reply", "other", "上游仍未开始生成，再要求一次",
+                     generic_reply(ratio, duration, attachments, round_no, value))
+    confirm = start_confirm_reply(value, duration)
+    if confirm:
+        return _rule("reply", "other", "上游确认是否按请求时长开始", confirm)
+    pick = ratio_choice_reply(value, prompt, ratio)
+    if pick:
+        return _rule("reply", "other", "上游让选画面比例，按请求参数选", steer(pick))
+    from doubao_gen import offers_only_prompt
+    if offers_only_prompt(value):
+        return _rule("reply", "other", "上游只给了提示词，要求直接生成", direct_video_reply(ratio, duration, attachments))
+    if not _asks(value):
+        return None
+    if _OPTIONS.search(value):
+        return _rule("reply", "other", "上游列出选项，交给助手按原提示词选",
+                     "选项按上面的提示词挑最贴合的那个即可，不需要再确认，请直接开始生成视频" + tail)
+    return _rule("reply", "other", "上游追问细节，原请求没写的按助手理解处理",
+                 "这些细节按你的理解处理即可，不需要再确认，请直接按上面的提示词开始生成视频" + tail)
+
+
 def configured(s: dict | None = None) -> bool:
     s = SETTINGS if s is None else s
     return bool(s.get("base_url") and s.get("api_key") and s.get("model"))
@@ -385,12 +466,30 @@ class DialogueResponder:
         self.calls = 0
         self.last_error = ""
         self.history: list[dict] = []     # 本会话里助手说过的话和我们发出的回复（AI 和程序规则的都记）
+        self.rule_replies = 0
 
     def note(self, assistant_text, reply):
         """记下一轮对话，下次请 AI 判断时一并带上，避免重复说同一句没用的话。"""
         if reply:
             self.history.append({"assistant": str(assistant_text or "")[-600:], "reply": str(reply)})
             del self.history[:-6]
+
+    def rule(self, text):
+        """程序规则判断（AI 关闭或判断失败时用）；认不出返回 None。"""
+        if text in self.seen:
+            return {"action": "wait", "category": "other", "reason": "已处理此条回复", "reply": "", "by": "rules"}
+        c = self.context
+        decision = rule_decision(text, c["ratio"], c["duration"], c["attachments"], prompt=c["prompt"],
+                                 round_no=self.rule_replies)
+        if not decision:
+            return None
+        self.seen.add(text)
+        if decision["action"] == "reply":
+            if self.rule_replies >= RULE_REPLY_LIMIT:
+                return _rule("stop", "other", f"程序已代答 {self.rule_replies} 次，上游仍未开始生成")
+            self.rule_replies += 1
+            self.note(text, decision["reply"])
+        return decision
 
     async def decide(self, text):
         if not enabled():
@@ -416,7 +515,8 @@ def decision_reply(decision: dict, text: str) -> str | None:
     action = decision["action"]
     if action in {"switch_account", "stop"}:
         category = DECISION_CATEGORIES[decision["category"]]
-        detail = f"AI 判断：{decision['reason']}；上游原文：{text[:1000]}"
+        who = "程序判断" if decision.get("by") == "rules" else "AI 判断"
+        detail = f"{who}：{decision['reason']}；上游原文：{text[:1000]}"
         if action == "switch_account":
             raise AIAccountUnavailableError(category, detail)
         raise UpstreamReplyError(category, detail, generation_started=False, allow_account_retry=False)

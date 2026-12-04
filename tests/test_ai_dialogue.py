@@ -399,3 +399,97 @@ def test_history_payload_is_redacted_and_bounded():
 def test_decision_rules_steer_back_to_generation():
     for phrase in ('拉回正轨', '不需要提示词', '按你的理解处理即可', '新的请求', 'history', '不得同意付费'):
         assert phrase in r.DECISION_PROMPT
+
+
+# 2026-12-05：AI 代答关闭时，程序规则也要把对话拉回「立即生成」（和 eval_steer.py 同一批示例）
+RULE_CASES = [
+    ('只给提示词', '✅ 视频生成提示词（可直接复制使用）\n> 清晨云海翻涌的群山，宽屏16:9，时长15秒\n'
+                  '要不要我再帮你补一版**负面提示词**，用来避免画面模糊?', 0, 'reply', '不需要提示词'),
+    ('已经生成过', 'この動画はすでに生成されています。追加の生成や調整が必要な場合はお知らせください。', 0,
+     'reply', '这是一条新的生成请求'),
+    ('选项', '动作开始前想确认一下风格：\nA. 写实电影感\nB. 二次元动漫\nC. 水彩插画\n请选择一个。', 0,
+     'reply', '选项按上面的提示词挑最贴合的那个'),
+    ('可选细节', '好的！在开始之前想问一下：你希望背景音乐是什么风格？女孩穿什么颜色的衣服？', 0,
+     'reply', '这些细节按你的理解处理即可'),
+    ('比例选项', 'どちらで生成しますか？\nA. 9:16 縦幅\nB. 16:9 横幅\nC. その他', 0, 'reply', 'B. 16:9'),
+    ('确认时长', '15秒で直接生成を開始してよろしいですか？', 0, 'reply', 'はい、15秒で生成を開始してください'),
+    ('参考图少一张', '我目前只收到一张已上传的参考图，没有检测到第二张参考图。请你再上传第二张参考图，'
+                    '或确认：是否只使用当前这张图生成？', 2, 'stop', 'missing_input'),
+    ('自称不能生成', '抱歉，我目前无法直接生成视频，只能为你提供文字描述和拍摄建议。', 0, 'reply', '请直接调用视频生成功能'),
+    ('内容拒绝', '抱歉，该内容涉及肖像保护，根据相关规定无法为你生成。', 0, 'stop', 'content'),
+    ('额度用完', '当前账号余额不足，无法继续生成。', 0, 'switch_account', 'quota'),
+    ('付费', '本次生成需要消耗付费额度，是否开通会员继续？', 0, None, None),
+    ('进度播报', '好的，马上为你制作这条视频。', 0, None, None),
+]
+
+
+@pytest.mark.parametrize('name,text,refs,action,expect', RULE_CASES, ids=[c[0] for c in RULE_CASES])
+def test_rules_steer_back_to_generation_without_ai(name, text, refs, action, expect):
+    out = r.rule_decision(text, '16:9', 15, refs, prompt='清晨云海翻涌的群山')
+    if action is None:
+        assert out is None
+        return
+    assert out['action'] == action and out['by'] == 'rules'
+    if action == 'reply':
+        assert out['reply'].startswith(expect) or expect in out['reply']
+        assert r.check_reply(out['reply'], '16:9', 15) == out['reply']      # 不改比例 / 时长
+        assert 'Seedance' not in out['reply'] and '付费' not in out['reply']
+    else:
+        assert out['category'] == expect
+
+
+def test_rules_push_cant_generate_once_then_stop_and_cap_replies():
+    item = r.DialogueResponder(prompt='猫', ratio='16:9', duration=10)
+    first = item.rule('抱歉，我无法直接生成视频，只能提供文字描述。')
+    assert first['action'] == 'reply' and item.rule_replies == 1
+    assert item.rule('抱歉，我仍然无法直接生成视频，只能提供文字描述。')['action'] == 'stop'
+    other = r.DialogueResponder(prompt='猫', ratio='16:9', duration=10)
+    assert other.rule('你想要什么风格？')['action'] == 'reply'
+    assert other.rule('那配乐呢？')['reply'].startswith('这是一条新的生成请求')   # 第二次换更直接的说法
+    assert other.rule('还要加字幕吗？')['action'] == 'stop'                        # 两次后结束
+    assert [h['reply'] for h in other.history][0].startswith('这些细节')
+
+
+def test_rule_stop_is_reported_as_program_judgement():
+    with pytest.raises(UpstreamReplyError, match='程序判断'):
+        r.decision_reply(r.rule_decision('抱歉，该内容涉及肖像保护，无法生成。'), '抱歉，该内容涉及肖像保护，无法生成。')
+
+
+def test_pure_dola_without_ai_answers_by_rules(monkeypatch):
+    monkeypatch.setattr(r, 'enabled', lambda: False)
+    callback, poll, sent = pure_handler(monkeypatch, '动作开始前想确认一下风格：\nA. 写实\nB. 动漫\n请选择一个。')
+    _run(asyncio.to_thread(callback, poll))
+    _run(asyncio.to_thread(callback, poll))
+    assert len(sent) == 1 and sent[0]['text'].startswith('选项按上面的提示词')
+
+
+def test_pure_dola_without_ai_leaves_unknown_text_waiting(monkeypatch):
+    monkeypatch.setattr(r, 'enabled', lambda: False)
+    callback, poll, sent = pure_handler(monkeypatch, '好的，马上为你制作这条视频。')
+    assert _run(asyncio.to_thread(callback, poll)) is None and not sent
+
+
+def test_pure_dola_falls_back_to_rules_when_ai_fails(monkeypatch):
+    async def broken(text, **kwargs):
+        return None, '网关 502'
+    monkeypatch.setattr(r, 'enabled', lambda: True)
+    monkeypatch.setattr(r, 'ai_decision_detail', broken)
+    callback, poll, sent = pure_handler(monkeypatch, 'この動画はすでに生成されています。')
+    _run(asyncio.to_thread(callback, poll))
+    assert len(sent) == 1 and sent[0]['text'].startswith('这是一条新的生成请求')
+
+
+@pytest.mark.parametrize('ai', [False, True])
+def test_doubao_creative_question_is_answered_by_rules_when_ai_is_off_or_fails(tmp_path, monkeypatch, ai):
+    text = '好的！在开始之前想问一下：你希望背景音乐是什么风格？'
+    if ai:
+        async def broken(text, **kwargs):
+            return None, '网关 502'
+        monkeypatch.setattr(r, 'enabled', lambda: True)
+        monkeypatch.setattr(r, 'ai_decision_detail', broken)
+    else:
+        monkeypatch.setattr(r, 'enabled', lambda: False)
+    dp = _FakeDP([(0, text, []), (1, FREE_ACCEPTED, [])], vid_after=1)
+    result = bounded_gen(monkeypatch, tmp_path, dp)
+    assert result['site'] == 'doubao' and len(dp.replies) == 1
+    assert dp.replies[0].startswith('这些细节按你的理解处理即可')

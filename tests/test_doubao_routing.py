@@ -122,16 +122,23 @@ def test_ai_receives_the_end_of_a_long_finished_reply_and_detailed_validation_er
 def test_plain_assistant_reports_route_failure_without_claiming_quota_or_plan(tmp_path, monkeypatch, enabled, text):
     calls = stub_ai(monkeypatch,decision('switch_account','plan',text))
     monkeypatch.setattr(r,'enabled',lambda:enabled)
-    dp = _FakeDP([(0,text,[],{'agent_name':'豆包','use_creation':'0','has_video_gen':'0'})])
+    plain = {'agent_name':'豆包','use_creation':'0','has_video_gen':'0'}
+    dp = _FakeDP([(0,text,[],plain),(1,'好的，这是文字版的描述。',[],plain)])
     with pytest.raises(UpstreamReplyError) as caught:
         bounded_gen(monkeypatch,tmp_path,dp)
     assert caught.value.category == '视频技能未生效'
     from generation_errors import VideoSkillUnavailableError
     assert isinstance(caught.value, VideoSkillUnavailableError)
     assert caught.value.generation_started is False
-    # 以提问收尾的才请 AI 判断；AI 不是「回复」时照旧结束，不代答
-    assert bool(calls) == (enabled and text.endswith('？'))
-    assert not dp.replies and not dp.downloaded
+    # 以提问收尾的才请 AI 判断；AI 判了「不是回复」就照旧结束，不再用程序规则代答
+    asked_ai = enabled and text.endswith('？')
+    assert bool(calls) == asked_ai
+    # 2026-12-05 起：自称不能生成 → 程序催一次直接生成；会员 / 升级不代答；AI 关闭时追问也催一次
+    if '会员' in text or asked_ai:
+        assert not dp.replies
+    else:
+        assert len(dp.replies) == 1 and '生成视频' in dp.replies[0]
+    assert not dp.downloaded
 
 
 ACC156 = ('✅ 视频生成提示词（可直接复制）\n> 16:9，时长5秒，电影感写实镜头，清晨湖面，一只白鹭低飞掠过\n'
