@@ -248,3 +248,34 @@ def test_authorization_confirmation_resends_the_task_reference_images(monkeypatc
     dp.upload_image = lambda *a, **k: dict(uploaded)
     assert _gen(monkeypatch, tmp_path, dp, reference_image_paths=[str(reference)])["unwatermarked"] is True
     assert dp.reply_images == [[], [uploaded]]                   # 普通确认不带图；授权确认带上本任务的参考图
+
+
+@pytest.mark.parametrize("action", ["stop", "wait"])
+def test_ai_first_judges_the_authorization_card_before_the_program_confirms(monkeypatch, tmp_path, action):
+    # 2026-12-05：AI 优先时授权卡先给 AI 判断能否继续；判结束就不点确认，判等待由程序点确认
+    import dola_responder
+    from generation_errors import UpstreamReplyError
+    seen = []
+    async def analyze(text, **kwargs):
+        seen.append(kwargs)
+        if "授权卡" not in kwargs.get("situation", ""):
+            return {"action": "wait", "category": "other", "reply": "", "reason": "", "evidence": ""}, ""
+        return {"action": action, "category": "content" if action == "stop" else "other",
+                "reply": "", "reason": "授权卡", "evidence": text[:20]}, ""
+    monkeypatch.setattr(dola_responder, "enabled", lambda: True)
+    monkeypatch.setattr(dola_responder, "ai_decision_detail", analyze)
+    monkeypatch.setitem(dola_responder.SETTINGS, "priority", "ai")
+    monkeypatch.setattr(doubao_gen.config, "DOUBAO_CONFIRM_MATERIAL_AUTH", True)
+    dp = with_raw_request(_FakeDP([(0, CONFIRM, []), (1, AUTH_TEXT, [CARD_BUTTON], AUTH_EXT),
+                                   (2, FREE_ACCEPTED, [])], vid_after=2))
+    try:
+        if action == "stop":
+            with pytest.raises(UpstreamReplyError):
+                _gen(monkeypatch, tmp_path, dp)
+            assert len(dp.replies) <= 1                       # 授权卡没点
+        else:
+            _gen(monkeypatch, tmp_path, dp)
+            assert dp.replies[-1] == "确认生成" and "creation_btn_rely_info" in dp.reply_payloads[-1]["ext"]
+    finally:
+        dola_responder.apply_settings({})
+    assert any("授权卡" in k.get("situation", "") for k in seen)

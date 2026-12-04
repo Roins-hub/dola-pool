@@ -318,14 +318,34 @@ def test_ai_first_can_stop_a_refusal(tmp_path, monkeypatch):
     assert 'AI 判断' in caught.value.reply and not dp.replies
 
 
-def test_ai_first_never_handles_a_changed_duration(tmp_path, monkeypatch):
+def test_ai_first_cannot_accept_a_changed_duration(tmp_path, monkeypatch):
+    # 2026-12-05 起参数被改也先给 AI；只回「确认」等于接受改动，不发送，交回程序按参数不符结束
     text = '好的，我按时长10秒、16:9 为你生成，请确认后我再开始。'
     calls = stub_ai(monkeypatch, decision('reply','other',text,reply='确认'))
     monkeypatch.setitem(r.SETTINGS,'priority','ai')
     dp = _FakeDP([(0,text,[])])
     with pytest.raises(Exception, match='时长'):
         bounded_gen(monkeypatch,tmp_path,dp)
-    assert not calls and not dp.replies
+    assert len(calls) == 1 and calls[0][1]['mismatch'] and not dp.replies
+
+
+def test_ai_first_answers_a_changed_duration_with_the_original_parameters(tmp_path, monkeypatch):
+    text = '好的，我按时长10秒、16:9 为你生成，请确认后我再开始。'
+    reply = '不改时长，请按原请求 5 秒、16:9 直接生成视频。'
+    calls = stub_ai(monkeypatch, decision('reply','other',text,reply=reply))
+    monkeypatch.setitem(r.SETTINGS,'priority','ai')
+    dp = _FakeDP([(0,text,[]),(1,FREE_ACCEPTED,[])], vid_after=1)
+    assert bounded_gen(monkeypatch,tmp_path,dp)['site'] == 'doubao'
+    assert dp.replies == [reply] and len(calls) == 1
+
+
+@pytest.mark.parametrize('reply,ok', [
+    ('请按 5 秒、16:9 生成', True), ('确认', False), ('请按 5 秒生成', False),
+    ('请按 Seedance 2.0 Mini、5 秒、16:9 生成', True),
+])
+def test_restating_original_parameters(reply, ok):
+    model = 'Seedance 2.0 Mini' if 'Seedance' in reply else ''
+    assert r.restates_params(reply, '16:9', 5, model) is ok
 
 
 # 2026-12-04 acc156：豆包只给了提示词并追问要不要补负面提示词；明确说「不要提示词，直接生成视频」后能出片

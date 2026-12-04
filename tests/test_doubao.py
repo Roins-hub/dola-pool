@@ -535,3 +535,34 @@ def test_member_model_fails_fast_when_every_member_is_locked(tmp_path, monkeypat
     with pytest.raises(RuntimeError, match="额度都用完了"):
         _run(bp.generate_video("p", "16:9", 10, "doubao-seedance-2.5", deadline=_t.time() + 600))
     assert calls == []
+
+
+@pytest.mark.parametrize("action", ["switch_account", "wait"])
+def test_ai_first_paid_prompt_goes_to_ai_first(monkeypatch, tmp_path, action):
+    # 2026-12-05：AI 优先时付费确认也先给 AI；AI 判换号就换号，判等待由程序按服务设置确认
+    import dola_responder as r
+    from generation_errors import AIAccountUnavailableError
+    monkeypatch.setattr(config, "DOUBAO_ALLOW_PAID", True)
+    seen = []
+    async def analyze(text, **kwargs):
+        seen.append(kwargs)
+        if "付费额度" not in kwargs.get("situation", ""):
+            return {"action": "wait", "category": "other", "reply": "", "reason": "", "evidence": ""}, ""
+        return {"action": action, "category": "quota" if action == "switch_account" else "other",
+                "reply": "", "reason": "免费额度用完", "evidence": text[:20]}, ""
+    monkeypatch.setattr(r, "enabled", lambda: True)
+    monkeypatch.setattr(r, "ai_decision_detail", analyze)
+    monkeypatch.setitem(r.SETTINGS, "priority", "ai")
+    dp = _FakeDP([(0, CONFIRM, []), (1, PAID, [{"display_text": "确认生成", "scene": "gen_video_by_downgraded_model"}]),
+                  (2, PAID_ACCEPTED, [])], vid_after=2)
+    try:
+        if action == "switch_account":
+            with pytest.raises(AIAccountUnavailableError):
+                _gen(monkeypatch, tmp_path, dp)
+            assert dp.replies == ["确认生成"]                    # 只有第一张参数确认，付费没确认
+        else:
+            assert _gen(monkeypatch, tmp_path, dp)["doubao_paid"] is True
+            assert dp.replies == ["确认生成", "确认生成"]
+    finally:
+        r.apply_settings({})
+    assert any("付费额度" in k.get("situation", "") for k in seen)

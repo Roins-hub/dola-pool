@@ -863,7 +863,15 @@ def generate_doubao_video(
                     seen_texts.append(text)
                     _emit_upstream_note(on_poll, dp, [text])
                     if wants_authorization(m) and not accepted and not failed:
-                        # 卡片原文带「侵权」「违反」字样：先于拒稿分类处理，不交给 AI 判断
+                        # 卡片原文带「侵权」「违反」字样：先于拒稿分类处理。AI 优先时先请 AI 判断能否继续，
+                        # AI 判结束 / 换号就照办；授权卡要点按钮，确认仍由程序完成
+                        if dola_responder.ai_first() and not authorized:
+                            _emit_note_text(on_poll, "豆包：AI 优先，正在请 AI 判断素材授权卡")
+                            decision = asyncio.run(responder.decide(
+                                text, situation="豆包弹出素材授权卡，需要点确认才继续生成"))
+                            if decision and decision["action"] in ("stop", "switch_account"):
+                                _emit_note_text(on_poll, f"豆包 AI 判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
+                                dola_responder.decision_reply(decision, text)
                         _confirm_authorization(dp, session, ctx, headers, conversation_id, msgs, m,
                                                authorized=authorized, model=upstream_model,
                                                duration=duration, ratio=ratio, images=images)
@@ -871,14 +879,22 @@ def generate_doubao_video(
                         _emit_note_text(on_poll, "豆包：已确认素材授权卡，等待生成")
                         continue
                     if (not accepted and not failed and dola_responder.ai_first()
-                            and not looks_like_paid_prompt(text, m["buttons"])
-                            and not confirm_mismatch(text, duration=duration, model_display=display, ratio=ratio)
                             and not (plain_chat_reply(m) and plain_pushes >= 2)
                             and not any(row["creation"] or row["generating"] for row in msgs if row["bot"])):
                         # 设置为「AI 优先」：文字话术先交给 AI；AI 判等待或不可用时，再走下面的程序规则。
                         # 付费确认、参数被改、只给提示词、已有创作记录仍由程序处理，AI 不能越过。
                         _emit_note_text(on_poll, "豆包：AI 优先，正在请 AI 判断上游回复")
-                        decision = asyncio.run(responder.decide(text))
+                        # 参数被改、付费确认也先给 AI：AI 不能确认改动、不能同意付费（回复会被拦下），
+                        # 判等待或失败时仍由下面的程序规则处理
+                        situation = ""
+                        if looks_like_paid_prompt(text, m["buttons"]):
+                            situation = ("豆包要求使用付费额度继续；服务设置"
+                                         + ("允许使用付费额度，判 wait 时程序会确认" if config.DOUBAO_ALLOW_PAID
+                                            else "不允许付费，判 wait 时程序会结束本号的这次生成"))
+                        decision = asyncio.run(responder.decide(text, situation=situation, mismatch=confirm_mismatch(
+                            text, duration=duration, model_display=display, ratio=ratio)))
+                        if situation and decision and decision["action"] == "reply":
+                            decision = None           # 付费确认不发 AI 写的文字，按服务设置由程序处理
                         if decision and decision["action"] != "wait":
                             _emit_note_text(on_poll, f"豆包 AI 判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
                             reply = dola_responder.decision_reply(decision, text)   # 换号 / 结束在这里抛出
