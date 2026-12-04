@@ -295,7 +295,7 @@ See [`ISOLATION.md`](ISOLATION.md) (Chinese) for the full steps.
 | `browser.py` / `video_worker_ui.py` | Browser automation path |
 | `upstream_reply.py` / `dola_responder.py` | Automatic replies to dola's questions and the AI responder |
 | `upscale.py` | Video upscaling |
-| `web/` | Admin panel; `web/i18n/` holds translations, see [`I18N.md`](I18N.md) |
+| `web/` | Admin panel |
 | `deploy/` | Install and one-click update scripts |
 | `Dockerfile` / `docker-compose.yml` / `docker/` | Docker image and compose files |
 | `tests/` | pytest suite: `pip install pytest && pytest -q tests` |

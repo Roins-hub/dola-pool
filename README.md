@@ -16,7 +16,7 @@
 - **两个站点混用**：dola 号接 `seedance-2.0-fast` / `seedance-2.5`；豆包号接 `doubao-seedance-*` 视频和 `doubao-seedream-*` 生图。按模型名分派，互不串号
 - **两种出片路径**：纯 HTTP 协议（默认），浏览器自动化兜底（仅 dola）
 - **对外接口**：`/v1/videos`、`/v1/images/generations`、`/v1/images/edits`，以及 Ark 风格 `/api/v3/contents/generations/tasks`
-- **管理面板**：账号、代理、API Key、任务、视频、压力测试，可一键更新；支持中文 / 越南语
+- **管理面板**：账号、代理、API Key、任务、视频、压力测试，可一键更新
 - **自动处理 dola 追问**：比例、时长、「已经生成过了」等追问自动回复，可选接入 AI 代答
 - **按请求分辨率自动超分**：1080p / 2K / 4K
 
@@ -285,7 +285,7 @@ DOLA_MIN_SUBMIT_INTERVAL_SECONDS=15
 | `browser.py` / `video_worker_ui.py` | 浏览器自动化出片路径 |
 | `upstream_reply.py` / `dola_responder.py` | dola 追问的自动回复与 AI 代答 |
 | `upscale.py` | 视频超分 |
-| `web/` | 管理面板前端；`web/i18n/` 为多语言，见 [`I18N.md`](I18N.md) |
+| `web/` | 管理面板前端 |
 | `deploy/` | 一键安装、一键更新脚本 |
 | `Dockerfile` / `docker-compose.yml` / `docker/` | Docker 镜像与编排 |
 | `tests/` | pytest 测试：`pip install pytest && pytest -q tests` |
