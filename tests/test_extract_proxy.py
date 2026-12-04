@@ -307,7 +307,7 @@ def test_node_marked_dead_when_egress_unhealthy(tmp_path, monkeypatch):
 
     v = _types.ModuleType("video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
-                "LoginExpiredError", "RiskControlError"):
+                "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
 
     async def _g(*_a, **_k):

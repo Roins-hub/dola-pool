@@ -110,6 +110,13 @@ class SubmitRejectedError(RiskControlError):
     """发送后 dola 拒绝（710022002），页面随即调退出登录。会话没建成、没扣点，换浏览器重发不会重复出片。"""
 
 
+class SendFailedError(RiskControlError):
+    """发送后 Dola 页面显示发送失败（红色感叹号），生成请求全部明确失败或根本没发出。
+
+    会话没建成、没开始生成，换号重发不会重复出片；该号冷却一段时间再派。
+    """
+
+
 class LoginExpiredError(Exception):
     """Dola 会话已失效（页面出现登录入口），应立即换下一个账号并标记该号需重新登录。"""
 
@@ -1389,6 +1396,10 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
         if not conv_id:
             raise_if_rejected()
             await page.screenshot(path="no_conv.png")
+            unsent = await replies.unsent_reason()
+            if unsent:
+                print(f"[{account}] 发送后 30s 没有会话，且{unsent} → 判为消息没发出去", flush=True)
+                raise SendFailedError(f"Dola 显示消息发送失败（{unsent}），未提交生成")
             raise TimeoutError("30s 未拿到 conversation_id")
         print(f"[{account}] conversation_id={conv_id}，轮询出片...", flush=True)
 

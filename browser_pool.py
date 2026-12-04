@@ -21,7 +21,7 @@ from generation_errors import (
 from account_transport import diagnose_upload_route, egress_alive, redact_error
 from video_worker_ui import (
     AccountLimitedError, CreditInsufficientError, LoginExpiredError, RiskControlError,
-    generate_video, resume_video,
+    SendFailedError, generate_video, resume_video,
 )
 from pure_api_gen import (
     AbnormalNoAckError, ShortClipError, UnsupportedDurationError, ensure_web_playable,
@@ -1130,7 +1130,7 @@ class BrowserPool:
         if state is None:
             result = {"ok": True, "status": "skipped", "login_ok": True, "replied": True,
                       "cached": False, "probed": False,
-                      "reason": "非纯 API 账号（浏览器登录），跳过你好探测",
+                      "reason": "浏览器登录号没有轻量探测，未发「你好」；需确认登录请用「验证」",
                       "reply": "", "elapsed": 0.0}
         else:
             try:
@@ -1162,8 +1162,10 @@ class BrowserPool:
             # 出口退避中、根本没发请求：不落库、不缓存，等出口恢复后再真探
             print(f"[pool] {name} 你好探测跳过（{remark}）", flush=True)
             return result
-        if result.get("status") == "skipped" and "严格 Cloak" in str(result.get("reason") or ""):
-            # 严格模式没有发纯 API 请求，不能把之前的出口退避清零。
+        if result.get("status") == "skipped":
+            # 没真发「你好」（浏览器登录号 / 严格 Cloak）：0 秒、0 字的结果不算探测通过——
+            # 不记通过时间、不确认登录、不清出口退避、不进缓存，只放行派单，由出片结果判断。
+            print(f"[pool] {name} 未做你好探测（{remark}），不计为通过", flush=True)
             return result
         if (result.get("status") == "error"
                 and classify_upstream_failure(remark) == "transient"):
@@ -2913,6 +2915,16 @@ class BrowserPool:
                             print(f"[pool] {account} 额度不足，换号: {e}", flush=True)
                             # 额度不足 = 本次不可用，按额度口径落到冷却组（额度刷新时恢复）
                             self._mark_quota_blocked(account, f"额度不足: {e}")
+                            last_err = e
+                        except SendFailedError as e:
+                            # 页面明确显示发送失败：会话没建成、没扣额度，换号重发不会重复出片。
+                            # 这个号多半被 dola 限制了发送，冷却 30 分钟再派。
+                            print(f"[pool] {account} 消息没发出去，冷却 {COOLDOWN_SEC // 60} 分钟后再派，换号: {e}",
+                                  flush=True)
+                            self._conn.execute(
+                                "UPDATE accounts_meta SET cooldown_until=? WHERE name=?",
+                                (time.time() + COOLDOWN_SEC, account))
+                            self._conn.commit()
                             last_err = e
                         except RiskControlError as e:
                             message = str(e)

@@ -100,7 +100,7 @@ def test_watchdog_spares_just_requeued_task(tmp_path, monkeypatch):
     sys.modules.setdefault("patchright.async_api", pa)
     v = types.ModuleType("video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError", "LoginExpiredError",
-                "RiskControlError"):
+                "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (), {}))
     v.generate_video = _no_playwright
     v.resume_video = _no_playwright

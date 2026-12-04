@@ -23,7 +23,7 @@ import config
 def _stubs():
     v = types.ModuleType("video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
-                "LoginExpiredError", "RiskControlError"):
+                "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
 
     async def _gen(*_a, **_k):
@@ -223,3 +223,16 @@ def test_gate_blocks_kicked_account_from_dispatch(tmp_path, monkeypatch):
 
     assert calls == []          # 一个都没真的提交
     assert next(a for a in bp.list_accounts() if a["name"] == "acc1")["group"] == browser_pool.GROUP_RISK
+
+
+def test_browser_account_skip_is_not_counted_as_passed(tmp_path, monkeypatch):
+    """浏览器登录号没有轻量探测：0 秒 0 字的「跳过」不能记成探测通过（2026-12-04 acc136）。"""
+    browser_pool, bp = _pool(tmp_path, monkeypatch, names=("acc1",), verify=False)
+    (tmp_path / "accounts" / "acc1" / "cookie_state.json").unlink()   # 变成浏览器登录号
+    calls = []
+    _fake_probe(browser_pool, monkeypatch, OK_PROBE, calls)
+    result = bp.probe_hello("acc1", force=True)
+    assert result["ok"] and result["status"] == "skipped" and not calls
+    meta = bp._meta("acc1")
+    assert not meta["probe_ok_at"] and meta["login_ok"] is None   # 没被当成激活/通过
+    assert "acc1" not in bp._probe_cache

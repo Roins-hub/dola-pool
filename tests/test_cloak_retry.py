@@ -253,11 +253,16 @@ class _RoutingContext:
 
 
 class _Replies:
+    unsent = None
+
     def __init__(self, *a):
         pass
 
     def start(self):
         pass
+
+    async def unsent_reason(self):
+        return _Replies.unsent
 
     async def close(self):
         pass
@@ -299,3 +304,9 @@ def test_without_rejection_waits_for_conversation_as_before(quiet_page):
     context = _RoutingContext(reject_on_send=False)
     with pytest.raises(TimeoutError, match="conversation_id"):
         _submit(context)
+
+
+def test_send_failure_on_page_switches_account_without_cloak(quiet_page, monkeypatch):
+    monkeypatch.setattr(_Replies, "unsent", "HTTP 500")
+    with pytest.raises(ui.SendFailedError, match="未提交生成"):
+        _submit(_RoutingContext(reject_on_send=False))

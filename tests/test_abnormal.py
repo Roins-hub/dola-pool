@@ -17,7 +17,7 @@ import config
 def _stubs():
     v = types.ModuleType("video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
-                "LoginExpiredError", "RiskControlError"):
+                "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
 
     async def _gen(*_a, **_k):
@@ -127,3 +127,23 @@ def test_browser_closed_by_shutdown_does_not_switch_accounts_or_mark_them(tmp_pa
     assert calls == ["acc1"]
     row = bp._meta("acc1")
     assert not row["abnormal_until"] and not row["cooldown_until"]
+
+
+def test_send_failed_cools_account_and_switches(tmp_path, monkeypatch):
+    """页面显示发送失败（没提交）：该号冷却 30 分钟，换号重发（2026-12-04 acc136）。"""
+    import time
+    browser_pool, bp = _pool(tmp_path, monkeypatch)
+    send_failed = browser_pool.SendFailedError
+    calls = []
+
+    async def fake(account, *a, **k):
+        calls.append(account)
+        if account == "acc1":
+            raise send_failed("Dola 显示消息发送失败（HTTP 500），未提交生成")
+        return {"account": account, "local_path": "x.mp4"}
+
+    bp._generate_effective = fake
+    result = _run(bp.generate_video("p", None, 10, "seedance-2.5"))
+    assert calls == ["acc1", "acc2"] and result["account"] == "acc2"
+    assert bp._meta("acc1")["cooldown_until"] > time.time() + 1700
+    assert not bp._meta("acc1")["risk_control"] and not bp._meta("acc2")["cooldown_until"]

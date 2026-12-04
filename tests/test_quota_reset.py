@@ -15,7 +15,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def _stubs():
     v = types.ModuleType("video_worker_ui")
-    for exc in ("AccountLimitedError", "CreditInsufficientError", "LoginExpiredError", "RiskControlError"):
+    for exc in ("AccountLimitedError", "CreditInsufficientError", "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
 
     async def _gen(*_a, **_k):

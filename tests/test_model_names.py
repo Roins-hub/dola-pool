@@ -23,7 +23,7 @@ def _stubs():
     sys.modules.setdefault("patchright.async_api", pa)
     v = types.ModuleType("video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
-                "LoginExpiredError", "RiskControlError"):
+                "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
     v.generate_video = _no
     v.resume_video = _no

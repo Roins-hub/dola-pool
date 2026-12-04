@@ -20,7 +20,7 @@ import pytest
 def _stubs():
     v = types.ModuleType("video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
-                "LoginExpiredError", "RiskControlError"):
+                "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
 
     async def _g(*_a, **_k):

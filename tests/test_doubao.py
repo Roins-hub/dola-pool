@@ -32,7 +32,7 @@ LOCKED = ("我将为你生成一条 5 秒温馨写实短视频。\n当前无法�
 def _stubs():
     v = types.ModuleType("video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
-                "LoginExpiredError", "RiskControlError"):
+                "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
 
     async def _gen(*_a, **_k):
