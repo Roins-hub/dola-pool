@@ -876,5 +876,11 @@
  "压测失败：": "Kiểm tra tải thất bại:",
  "压测已开始：1→": "Đã bắt đầu kiểm tra tải: 1→",
  "个浏览器逐级同时拉起…": "trình duyệt lần lượt được khởi chạy đồng thời…",
- "GitHub 项目": "Dự án GitHub"
+ "GitHub 项目": "Dự án GitHub",
+ "生成设置": "Cài đặt tạo video",
+ "系统": "Hệ thống",
+ "处理顺序": "Thứ tự xử lý",
+ "程序规则优先（默认）：先按已知话术处理，认不出的再问 AI": "Ưu tiên quy tắc (mặc định): xử lý theo câu trả lời đã biết, không nhận ra mới hỏi AI",
+ "AI 优先：豆包的文字回复先交给 AI；AI 判断「继续等待」或请求失败时再用程序规则": "Ưu tiên AI: câu trả lời văn bản của Doubao được giao cho AI trước; khi AI chọn «tiếp tục chờ» hoặc lỗi thì dùng quy tắc",
+ "两种顺序下，生成标记、失败卡片、授权卡、付费确认和被改动的时长 / 模型都由程序处理。Dola 认不出的追问本来就先问 AI，这个选项目前只调整豆包。": "Ở cả hai chế độ, cờ tạo video, thẻ lỗi, thẻ ủy quyền, xác nhận trả phí và thời lượng / mô hình bị thay đổi luôn do chương trình xử lý. Câu hỏi lạ của Dola vốn đã hỏi AI trước; tùy chọn này hiện chỉ áp dụng cho Doubao."
 }

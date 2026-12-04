@@ -18,7 +18,10 @@ DECISION_CATEGORIES = {
 }
 
 # AI 代答设置：server 启动和面板保存时写进来（见 server.py 的 /api/admin/settings/responder）
-DEFAULTS = {"enabled": False, "base_url": "", "api_key": "", "model": ""}
+# priority：未知回复先走规则（rules，默认）还是先请 AI 判断（ai）。只影响豆包的文字判断，
+# 生成标记、失败卡片、授权卡、付费确认等结构化信号始终由程序处理。
+PRIORITIES = ("rules", "ai")
+DEFAULTS = {"enabled": False, "base_url": "", "api_key": "", "model": "", "priority": "rules"}
 SETTINGS: dict = dict(DEFAULTS)
 
 _RATIO = re.compile(r'(?<![\d.])(\d{1,2})\s*[:：比]\s*(\d{1,2})(?![\d.])')
@@ -75,6 +78,10 @@ def enabled() -> bool:
     return bool(SETTINGS.get("enabled")) and configured()
 
 
+def ai_first() -> bool:
+    return enabled() and SETTINGS.get("priority") == "ai"
+
+
 def public_settings() -> dict:
     s = dict(SETTINGS)
     key = s.pop("api_key", "") or ""
@@ -93,6 +100,8 @@ def normalize(saved: dict | None) -> dict:
     for k in ("base_url", "api_key", "model"):
         s[k] = str(s.get(k) or "").strip()
     s["base_url"] = s["base_url"].rstrip("/")
+    if s.get("priority") not in PRIORITIES:
+        s["priority"] = "rules"
     return s
 
 

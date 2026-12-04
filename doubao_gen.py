@@ -847,6 +847,26 @@ def generate_doubao_video(
                         authorized = True
                         _emit_note_text(on_poll, "豆包：已确认素材授权卡，等待生成")
                         continue
+                    if (not accepted and not failed and dola_responder.ai_first()
+                            and not looks_like_paid_prompt(text, m["buttons"])
+                            and not confirm_mismatch(text, duration=duration, model_display=display, ratio=ratio)
+                            and not any(row["creation"] or row["generating"] for row in msgs if row["bot"])):
+                        # 设置为「AI 优先」：文字话术先交给 AI；AI 判等待或不可用时，再走下面的程序规则。
+                        # 付费确认、参数被改、已有创作记录仍由程序处理，AI 不能越过。
+                        _emit_note_text(on_poll, "豆包：AI 优先，正在请 AI 判断上游回复")
+                        decision = asyncio.run(responder.decide(text))
+                        if decision and decision["action"] != "wait":
+                            _emit_note_text(on_poll, f"豆包 AI 判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
+                            reply = dola_responder.decision_reply(decision, text)   # 换号 / 结束在这里抛出
+                            if reply:
+                                _reply(dp, session, ctx, headers, conversation_id, text=reply,
+                                       model=upstream_model, duration=duration, ratio=ratio)
+                                if plain_chat_reply(m):
+                                    creation_confirmation = True
+                                _emit_note_text(on_poll, f"豆包：已 AI 代答：{reply}")
+                                continue
+                        elif not decision and responder.last_error:
+                            _emit_note_text(on_poll, f"豆包：AI 判断失败（{responder.last_error[:80]}），改用程序规则")
                     if not accepted and not failed and plain_chat_reply(m):
                         label = reply_failure(text)
                         if label in ("内容拒绝", "肖像保护", "内容审核", "版权侵权"):

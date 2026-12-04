@@ -154,6 +154,10 @@ a:hover{text-decoration:underline;text-underline-offset:3px}
 .top-menu-list button{display:block;width:100%;text-align:left;padding:8px 12px;border:0;border-radius:5px;background:transparent;
   font-size:13.5px;color:var(--text);cursor:pointer}
 .top-menu-list button:hover,.top-menu-list button:focus-visible{background:var(--hover);outline:none}
+.top-menu-list .has-sub{display:flex;align-items:center;justify-content:space-between;gap:18px}
+.top-menu-list .has-sub[aria-expanded="true"]{background:var(--hover)}
+.sub-caret{width:12px;height:12px;flex:none;fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sub-list{z-index:96;min-width:150px}
 .ver-chip{height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--control);background:#fff;font-size:12.5px;
   font-family:var(--mono);color:var(--muted);cursor:pointer;white-space:nowrap}
 .ver-chip:hover{border-color:var(--control-hi);color:var(--text)}
@@ -734,10 +738,16 @@ input[type=checkbox]:active{transform:scale(.88)}
       <div class="top-menu">
         <button class="btn top-btn" id="setBtn" aria-haspopup="menu" aria-expanded="false" onclick="toggleTopMenu(event)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>设置<svg class="caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button>
         <div class="top-menu-list" id="topMenu" role="menu" hidden>
+          <button role="menuitem" class="has-sub" data-sub="subGen" aria-haspopup="menu" aria-expanded="false" onclick="toggleSubMenu(this)" onmouseenter="openSubMenu(this)" onkeydown="subMenuKey(event,this)"><span>生成设置</span><svg class="sub-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg></button>
+          <button role="menuitem" class="has-sub" data-sub="subSys" aria-haspopup="menu" aria-expanded="false" onclick="toggleSubMenu(this)" onmouseenter="openSubMenu(this)" onkeydown="subMenuKey(event,this)"><span>系统</span><svg class="sub-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg></button>
+        </div>
+        <div class="top-menu-list sub-list" id="subGen" role="menu" aria-label="生成设置" hidden onkeydown="subListKey(event,this)">
           <button role="menuitem" onclick="closeTopMenu();openConcurrencySettings()">全局并发</button>
-          <button role="menuitem" onclick="closeTopMenu();openUpscaleSettings()">视频超分</button>
           <button role="menuitem" onclick="closeTopMenu();openResponderSettings()">AI 代答</button>
           <button role="menuitem" onclick="closeTopMenu();openWork15Settings()">2.0 的 15 秒</button>
+          <button role="menuitem" onclick="closeTopMenu();openUpscaleSettings()">视频超分</button>
+        </div>
+        <div class="top-menu-list sub-list" id="subSys" role="menu" aria-label="系统" hidden onkeydown="subListKey(event,this)">
           <button role="menuitem" onclick="closeTopMenu();openStress()">压力测试</button>
           <button role="menuitem" onclick="closeTopMenu();openPassword()">修改密码</button>
         </div>
@@ -1263,11 +1273,51 @@ function toggleTopMenu(ev){
   menu.querySelector('button').focus();
 }
 function closeTopMenu(){
+  closeSubMenus();
   const menu=q('#topMenu');if(!menu||menu.hidden)return;
   menu.hidden=true;q('#setBtn').setAttribute('aria-expanded','false');
 }
+/* 二级菜单：悬停或点击分组展开，放在分组右侧，右边放不下就放左侧，再不行放到下方 */
+function openSubMenu(btn,focus){
+  const sub=q('#'+btn.dataset.sub);if(!sub)return;
+  closeSubMenus(sub.id);
+  sub.hidden=false;
+  const r=btn.getBoundingClientRect(),w=sub.offsetWidth,h=sub.offsetHeight;
+  let left=r.right+6,top=r.top-4;
+  if(left+w>window.innerWidth-8)left=r.left-w-6;
+  if(left<8){left=Math.max(8,Math.min(r.left,window.innerWidth-w-8));top=r.bottom+4;}
+  sub.style.left=left+'px';
+  sub.style.top=Math.max(8,Math.min(top,window.innerHeight-h-8))+'px';
+  btn.setAttribute('aria-expanded','true');
+  if(focus)sub.querySelector('button').focus();
+}
+function toggleSubMenu(btn){
+  const sub=q('#'+btn.dataset.sub);
+  if(sub&&!sub.hidden&&btn.getAttribute('aria-expanded')==='true')closeSubMenus();else openSubMenu(btn,true);
+}
+function closeSubMenus(except){
+  document.querySelectorAll('.sub-list').forEach(sub=>{
+    if(sub.id===except||sub.hidden)return;
+    sub.hidden=true;
+    const b=document.querySelector(`[data-sub="${sub.id}"]`);if(b)b.setAttribute('aria-expanded','false');
+  });
+}
+function subMenuKey(ev,btn){
+  const items=[...q('#topMenu').querySelectorAll('button')],i=items.indexOf(btn);
+  if(ev.key==='ArrowRight'||ev.key==='Enter'||ev.key===' '){ev.preventDefault();openSubMenu(btn,true);}
+  else if(ev.key==='ArrowDown'){ev.preventDefault();items[(i+1)%items.length].focus();}
+  else if(ev.key==='ArrowUp'){ev.preventDefault();items[(i-1+items.length)%items.length].focus();}
+}
+function subListKey(ev,list){
+  const items=[...list.querySelectorAll('button')],i=items.indexOf(document.activeElement);
+  if(ev.key==='ArrowLeft'||ev.key==='Escape'){
+    ev.preventDefault();ev.stopPropagation();closeSubMenus();
+    const b=document.querySelector(`[data-sub="${list.id}"]`);if(b)b.focus();
+  }else if(ev.key==='ArrowDown'){ev.preventDefault();items[(i+1)%items.length].focus();}
+  else if(ev.key==='ArrowUp'){ev.preventDefault();items[(i-1+items.length)%items.length].focus();}
+}
 if(typeof document.addEventListener==='function'){
-  document.addEventListener('click',e=>{if(!e.target.closest||!e.target.closest('#topMenu'))closeTopMenu();});
+  document.addEventListener('click',e=>{if(!e.target.closest||!e.target.closest('#topMenu,.sub-list'))closeTopMenu();});
   document.addEventListener('keydown',e=>{if(e.key==='Escape')closeTopMenu();});
 }
 if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
@@ -1533,6 +1583,12 @@ async function openResponderSettings(){
       <p class="hint">AI 只按原提示词和参数回答，不改模型、时长、比例或参考图，不确认付费。已接单或正在生成时继续查询原会话；内容审核拒绝直接结束。每个会话最多判断 3 次，每个任务最多因 AI 判断换号 2 次。</p>
       <p class="hint">工作模式选择题会优先请 AI 选择已有选项；未开启、请求失败或答案不匹配时，使用推荐／确认／第一个的规则选择。</p>
       <label class="sw-row" style="margin-top:14px"><span class="sw"><input type="checkbox" id="rpEnabled" ${c.enabled?'checked':''}><i></i></span>开启 AI 代答</label>
+      <label>处理顺序</label>
+      <div role="radiogroup" aria-label="处理顺序">
+        <label style="display:flex;align-items:center;gap:8px;font-weight:400;margin:4px 0"><input type="radio" name="rpPriority" value="rules" ${c.priority!=='ai'?'checked':''}> 程序规则优先（默认）：先按已知话术处理，认不出的再问 AI</label>
+        <label style="display:flex;align-items:center;gap:8px;font-weight:400;margin:4px 0"><input type="radio" name="rpPriority" value="ai" ${c.priority==='ai'?'checked':''}> AI 优先：豆包的文字回复先交给 AI；AI 判断「继续等待」或请求失败时再用程序规则</label>
+      </div>
+      <p class="hint">两种顺序下，生成标记、失败卡片、授权卡、付费确认和被改动的时长 / 模型都由程序处理。Dola 认不出的追问本来就先问 AI，这个选项目前只调整豆包。</p>
       <label for="rpBase">接口地址（兼容 OpenAI）</label>
       <input id="rpBase" placeholder="https://你的网关/v1" value="${esc(c.base_url||'')}" autocomplete="off" spellcheck="false">
       <label for="rpKey">API Key</label>
@@ -1553,7 +1609,8 @@ async function openResponderSettings(){
 }
 async function saveResponderSettings(){
   const fb=q('#rpFeedback'),btn=q('#rpSave');if(!btn||btn.disabled)return;
-  const body={enabled:q('#rpEnabled').checked,base_url:q('#rpBase').value.trim(),model:q('#rpModel').value.trim()};
+  const pr=q('input[name=rpPriority]:checked');
+  const body={enabled:q('#rpEnabled').checked,base_url:q('#rpBase').value.trim(),model:q('#rpModel').value.trim(),priority:pr?pr.value:'rules'};
   const key=q('#rpKey').value.trim();if(key)body.api_key=key;
   btn.disabled=true;fb.textContent='正在保存…';
   try{
@@ -1648,7 +1705,8 @@ document.addEventListener('scroll',e=>{if(!(e.target.closest&&e.target.closest('
 async function testResponder(){
   const fb=q('#rpFeedback'),btn=q('#rpTest');if(!btn||btn.disabled)return;
   // 用框里当前填的内容测试，不需要先保存；Key 留空则沿用已保存的
-  const body={enabled:q('#rpEnabled').checked,base_url:q('#rpBase').value.trim(),model:q('#rpModel').value.trim()};
+  const pr=q('input[name=rpPriority]:checked');
+  const body={enabled:q('#rpEnabled').checked,base_url:q('#rpBase').value.trim(),model:q('#rpModel').value.trim(),priority:pr?pr.value:'rules'};
   const key=q('#rpKey').value.trim();if(key)body.api_key=key;
   btn.disabled=true;fb.textContent='正在测试（用当前填写的内容，最多约 25 秒）…';
   try{

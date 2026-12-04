@@ -2428,6 +2428,7 @@ class ResponderPatch(BaseModel):
     base_url: str | None = None
     api_key: str | None = None        # None / 不传 = 保持；空字符串 = 清除
     model: str | None = None
+    priority: Literal["rules", "ai"] | None = None
 
 
 def _load_responder() -> dict:

@@ -277,3 +277,45 @@ def test_dola_attachment_format_is_unchanged():
 
     attachment = dola_pure_api.build_attachment({'name': 'a.jpg', 'uri': 'u', 'width': 1, 'height': 1, 'ext': 'jpg'})
     assert attachment['image']['image_ori']['format'] == ''
+
+
+def test_priority_setting_is_normalized():
+    assert r.normalize({'priority': 'ai'})['priority'] == 'ai'
+    assert r.normalize({'priority': 'whatever'})['priority'] == 'rules'
+    assert r.normalize({})['priority'] == 'rules'
+
+
+def test_ai_first_answers_before_the_rules(tmp_path, monkeypatch):
+    calls = stub_ai(monkeypatch, decision('reply','other',ACC156,reply='是的，请直接发起这个视频生成'))
+    monkeypatch.setitem(r.SETTINGS,'priority','ai')
+    dp = _FakeDP([(0,ACC156,[],PLAIN),(1,FREE_ACCEPTED,[])], vid_after=1)
+    result = bounded_gen(monkeypatch,tmp_path,dp)
+    assert result['site'] == 'doubao' and dp.replies == ['是的，请直接发起这个视频生成'] and len(calls) == 1
+
+
+def test_ai_first_falls_back_to_rules_when_ai_waits(tmp_path, monkeypatch):
+    calls = stub_ai(monkeypatch, decision('wait','other',ACC156))
+    monkeypatch.setitem(r.SETTINGS,'priority','ai')
+    dp = _FakeDP([(0,ACC156,[],PLAIN),(1,FREE_ACCEPTED,[])], vid_after=1)
+    result = bounded_gen(monkeypatch,tmp_path,dp)
+    assert result['site'] == 'doubao' and dp.replies == ['确认生成'] and len(calls) == 1
+
+
+def test_ai_first_can_stop_a_refusal(tmp_path, monkeypatch):
+    text = '这个内容我没办法帮你生成哦，换个主题试试吧？'
+    stub_ai(monkeypatch, decision('stop','content',text))
+    monkeypatch.setitem(r.SETTINGS,'priority','ai')
+    dp = _FakeDP([(0,text,[],PLAIN)])
+    with pytest.raises(UpstreamReplyError) as caught:
+        bounded_gen(monkeypatch,tmp_path,dp)
+    assert 'AI 判断' in caught.value.reply and not dp.replies
+
+
+def test_ai_first_never_handles_a_changed_duration(tmp_path, monkeypatch):
+    text = '好的，我按时长10秒、16:9 为你生成，请确认后我再开始。'
+    calls = stub_ai(monkeypatch, decision('reply','other',text,reply='确认'))
+    monkeypatch.setitem(r.SETTINGS,'priority','ai')
+    dp = _FakeDP([(0,text,[])])
+    with pytest.raises(Exception, match='时长'):
+        bounded_gen(monkeypatch,tmp_path,dp)
+    assert not calls and not dp.replies
