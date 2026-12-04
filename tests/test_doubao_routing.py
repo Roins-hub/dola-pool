@@ -117,7 +117,7 @@ def test_ai_receives_the_end_of_a_long_finished_reply_and_detailed_validation_er
 @pytest.mark.parametrize('text',[
     '我目前**不能直接生成视频文件**，可以给你提示词。',
     'Seedance 2.5 仅向200元档和500元档会员开放，请升级套餐。',
-    '本次使用Seedance生成。以下是最终提示词，要不要中文版？',
+    '好的，我先去看看今天的天气怎么样，要不要一起？',
 ])
 def test_plain_assistant_reports_route_failure_without_claiming_quota_or_plan(tmp_path, monkeypatch, enabled, text):
     calls = stub_ai(monkeypatch,decision('switch_account','plan',text))
@@ -319,3 +319,50 @@ def test_ai_first_never_handles_a_changed_duration(tmp_path, monkeypatch):
     with pytest.raises(Exception, match='时长'):
         bounded_gen(monkeypatch,tmp_path,dp)
     assert not calls and not dp.replies
+
+
+# 2026-12-04 acc156：豆包只给了提示词并追问要不要补负面提示词；明确说「不要提示词，直接生成视频」后能出片
+PROMPT_ONLY = ('✅ 视频生成提示词（可直接复制使用）\n> 清晨云海翻涌的连绵群山，第一缕朝阳越过山脊，宽屏16:9，时长15秒\n'
+               '要不要我再帮你补一版**负面提示词**，用来避免画面模糊、畸变、伪影这类问题?')
+
+
+@pytest.mark.parametrize('text,expected', [
+    (PROMPT_ONLY, True),
+    ('本次使用Seedance生成。以下是最终提示词，要不要中文版？', True),
+    ('这是分镜脚本，需要我再细化吗？', True),
+    ('我目前**不能直接生成视频文件**，可以给你提示词。', False),
+    ('Seedance 2.5 需要开通会员，这里先给你提示词。', False),
+    ('好的，我先去看看今天的天气。', False),
+    (ACC156, False),                                  # 问要不要发起：走确认
+    ('提示词已经写好了，你想现在就用它出片吗？', False),
+])
+def test_prompt_only_wording(text, expected):
+    import doubao_gen
+    assert doubao_gen.offers_only_prompt(text) is expected
+
+
+@pytest.mark.parametrize('mode', ['off', 'rules', 'ai'])
+def test_prompt_only_reply_is_pushed_to_generate_once(tmp_path, monkeypatch, mode):
+    calls = stub_ai(monkeypatch, decision('stop', 'other', PROMPT_ONLY, reply=''))
+    monkeypatch.setattr(r, 'enabled', lambda: mode != 'off')
+    monkeypatch.setitem(r.SETTINGS, 'priority', 'ai' if mode == 'ai' else 'rules')
+    dp = _FakeDP([(0, PROMPT_ONLY, [], PLAIN), (1, FREE_ACCEPTED, [])], vid_after=1)
+    result = bounded_gen(monkeypatch, tmp_path, dp)
+    assert result['site'] == 'doubao' and len(dp.replies) == 1
+    assert dp.replies[0].startswith('不需要提示词') and '生成视频' in dp.replies[0]
+    assert not calls          # 只给提示词由程序处理，AI 优先也不先问 AI（AI 可能判结束）
+
+
+def test_prompt_only_again_after_push_ends_without_a_second_push(tmp_path, monkeypatch):
+    from generation_errors import VideoSkillUnavailableError
+    dp = _FakeDP([(0, PROMPT_ONLY, [], PLAIN), (1, '好的，这是优化后的提示词，要不要再补一版？', [], PLAIN)])
+    with pytest.raises(VideoSkillUnavailableError, match='已要求豆包直接生成视频'):
+        bounded_gen(monkeypatch, tmp_path, dp)
+    assert len(dp.replies) == 1 and not dp.downloaded
+
+
+def test_direct_video_reply_restates_parameters_only():
+    out = r.direct_video_reply('16:9', 15, 2)
+    assert out.startswith('不需要提示词') and '16:9' in out and '15 秒' in out and '2 张参考图' in out
+    assert r.check_reply(out, '16:9', 15) == out
+    assert r.direct_video_reply('default', None, 0).endswith('生成视频。')

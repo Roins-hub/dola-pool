@@ -4100,14 +4100,11 @@ function toggleErr(btn){
 function retryOfNote(t){
   return t.retry_of?'<div class="tiny note-line">重试自 <span translate="no" title="'+esc(t.retry_of)+'">'+esc(t.retry_of.replace('video_','').slice(0,10))+'</span></div>':'';
 }
-/* 失败状态的菜单：悬停或点击「失败」弹出，挂在 body 下（表格容器会裁掉溢出的内容） */
-let taskMenuTimer=null;
+/* 失败状态的菜单：点击「失败」弹出，挂在 body 下（表格容器会裁掉溢出的内容） */
 function taskMenuEl(){
   let m=document.getElementById('taskMenu');
   if(!m){
     m=document.createElement('div');m.id='taskMenu';m.className='top-menu-list task-menu';m.setAttribute('role','menu');m.hidden=true;
-    m.addEventListener('mouseenter',()=>clearTimeout(taskMenuTimer));
-    m.addEventListener('mouseleave',taskMenuLeave);
     m.addEventListener('keydown',e=>{
       const items=[...m.querySelectorAll('button:not([disabled])')],i=items.indexOf(document.activeElement);
       if(e.key==='Escape'||e.key==='Tab'){e.preventDefault();closeTaskMenu(true);}
@@ -4119,7 +4116,6 @@ function taskMenuEl(){
   return m;
 }
 function openTaskMenu(btn,focus){
-  clearTimeout(taskMenuTimer);
   const t=TASK_MAP[btn.dataset.id];if(!t)return;
   const m=taskMenuEl();
   if(!m.hidden&&m.dataset.id===t.id)return;
@@ -4136,17 +4132,14 @@ function openTaskMenu(btn,focus){
   if(focus){const b=m.querySelector('button:not([disabled])');if(b)b.focus();}
 }
 function closeTaskMenu(refocus){
-  clearTimeout(taskMenuTimer);
   const m=document.getElementById('taskMenu');if(!m||m.hidden)return;
   m.hidden=true;
   const btn=[...document.querySelectorAll('.st-btn')].find(b=>b.dataset.id===m.dataset.id);
   if(btn){btn.setAttribute('aria-expanded','false');if(refocus)btn.focus();}
 }
-function taskMenuHover(btn){clearTimeout(taskMenuTimer);taskMenuTimer=setTimeout(()=>openTaskMenu(btn),120);}
-function taskMenuLeave(){clearTimeout(taskMenuTimer);taskMenuTimer=setTimeout(()=>closeTaskMenu(),220);}
-function toggleTaskMenu(btn){
+function toggleTaskMenu(btn,e){
   const m=document.getElementById('taskMenu');
-  if(m&&!m.hidden&&m.dataset.id===btn.dataset.id)closeTaskMenu();else openTaskMenu(btn,true);
+  if(m&&!m.hidden&&m.dataset.id===btn.dataset.id)closeTaskMenu();else openTaskMenu(btn,!!(e&&e.detail===0));
 }
 function taskMenuBtnKey(e,btn){if(e.key==='ArrowDown'){e.preventDefault();openTaskMenu(btn,true);}}
 async function retryTask(id){
@@ -4184,7 +4177,7 @@ async function loadTasks(){
     (t.duration||10)+'秒'+(Number(t.video_count)>1?' × '+t.video_count:'')+(t.mode?'<div class="tiny">'+esc(t.mode)+'</div>':''),
     t.status==='failed'
       ?'<button type="button" class="badge b-red st-btn" aria-haspopup="menu" aria-expanded="false" data-id="'+esc(t.id)+'"'
-        +' onmouseenter="taskMenuHover(this)" onmouseleave="taskMenuLeave()" onclick="toggleTaskMenu(this)" onkeydown="taskMenuBtnKey(event,this)">失败'
+        +' onclick="toggleTaskMenu(this,event)" onkeydown="taskMenuBtnKey(event,this)">失败'
         +'<svg class="sub-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg></button>'
       :(sb[t.status]||'<span class="badge b-gray">'+esc(t.status)+'</span>'),
     costCell(t),

@@ -110,10 +110,14 @@ def test_explicit_plain_video_question_is_confirmed_once_like_the_web(monkeypatc
 @pytest.mark.parametrize("text", ["我给你写视频提示词，要开始吗？", "是否需要我生成视频提示词？",
                                   "我不能直接生成视频，要不要为你整理提示词？"])
 def test_plain_prompt_offer_never_submits_confirmation(monkeypatch, tmp_path, text):
-    dp = _FakeDP([(0, text, [], PLAIN)])
+    # 提议写提示词：不回「确认生成」，只催一次「不要提示词，直接生成视频」；自称不能生成的不催
+    dp = _FakeDP([(0, text, [], PLAIN), (1, "好的，这是整理好的提示词。", [], PLAIN)])
     with pytest.raises(VideoSkillUnavailableError):
         _gen(monkeypatch, tmp_path, dp)
-    assert not dp.replies and not dp.downloaded
+    refused = "不能直接生成视频" in text
+    assert len(dp.replies) == (0 if refused else 1) and not dp.downloaded
+    assert "确认生成" not in dp.replies
+    assert all(reply.startswith("不需要提示词") for reply in dp.replies)
 
 
 @pytest.mark.parametrize("text", ["是否直接生成视频？模型：Seedance 2.5", "是否生成10秒视频？",

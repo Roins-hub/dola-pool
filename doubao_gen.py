@@ -301,11 +301,32 @@ _NOT_A_VIDEO = r"(?!提示词|脚本|方案|文案|指令)"
 def wants_creation_confirmation(text: str) -> bool:
     """普通助手问「要不要/要我…生成视频」「要我直接帮你发起这个视频生成吗」：回「确认生成」。"""
     value = _compact(text)
-    if re.search(r"(?:无法|不能|没办法|不支持).{0,12}(?:(?:生成|导出|发起).{0,6}视频|视频.{0,4}生成)", value):
+    if re.search(_REFUSES_VIDEO, value):
         return False
     return bool(re.search(
         r"(?:要不要|是否|需要我|要我|可以.{0,8}直接).{0,24}"
         r"(?:生成.{0,8}视频|视频.{0,4}生成|(?:发起|开始|启动|提交)(?:这个|这条|该)?生成)" + _NOT_A_VIDEO, value))
+
+
+_REFUSES_VIDEO = r"(?:无法|不能|没办法|不支持).{0,12}(?:(?:生成|导出|发起).{0,6}视频|视频.{0,4}生成)"
+
+
+_OFFERS_LAUNCH = r"(?:要不要|是否|需要我|要我|你想|想要).{0,16}(?:出片|发起|开始生成|生成(?:这个|这条|该)?视频(?!提示词))"
+
+
+def offers_only_prompt(text: str) -> bool:
+    """普通助手只整理了提示词 / 脚本（常追问要不要再优化、补负面提示词），没有拒绝生成。
+
+    2026-12-04 acc156：这类回复后明确要求「不要提示词，直接生成视频」，豆包会转去出片。
+    自称不能生成视频、要求付费或升级的回复不算，照原规则结束。
+    """
+    value = _compact(text)
+    if re.search(_REFUSES_VIDEO, value) or re.search(r"升级|开通|会员|付费|购买|套餐", value):
+        return False
+    # 问「要我直接发起 / 现在就出片吗」的是在等确认，交给确认规则和 AI，不在这里催
+    if wants_creation_confirmation(text) or re.search(_OFFERS_LAUNCH, value):
+        return False
+    return bool(re.search(r"提示词|prompt|脚本|分镜", value, re.I))
 
 
 def ends_with_question(text: str) -> bool:
@@ -775,6 +796,7 @@ def generate_doubao_video(
         plain_seen: set[int] = set()
         failure_seen: tuple = (None, 0)
         creation_confirmation = False
+        video_pushed = False      # 已因「只给提示词」要求过直接生成（每个会话只要求一次）
         authorized = False
         responder = dola_responder.DialogueResponder(
             prompt=prompt, ratio=ratio, duration=duration, attachments=len(images), model=display, site="豆包")
@@ -850,9 +872,10 @@ def generate_doubao_video(
                     if (not accepted and not failed and dola_responder.ai_first()
                             and not looks_like_paid_prompt(text, m["buttons"])
                             and not confirm_mismatch(text, duration=duration, model_display=display, ratio=ratio)
+                            and not (plain_chat_reply(m) and offers_only_prompt(text))
                             and not any(row["creation"] or row["generating"] for row in msgs if row["bot"])):
                         # 设置为「AI 优先」：文字话术先交给 AI；AI 判等待或不可用时，再走下面的程序规则。
-                        # 付费确认、参数被改、已有创作记录仍由程序处理，AI 不能越过。
+                        # 付费确认、参数被改、只给提示词、已有创作记录仍由程序处理，AI 不能越过。
                         _emit_note_text(on_poll, "豆包：AI 优先，正在请 AI 判断上游回复")
                         decision = asyncio.run(responder.decide(text))
                         if decision and decision["action"] != "wait":
@@ -901,6 +924,17 @@ def generate_doubao_video(
                             plain_seen.add(m["index"])
                             handled.discard(m["index"])
                             continue
+                        # 只给了提示词（常追问要不要再优化 / 补负面提示词）：明确要求直接生成，只要求一次
+                        if offers_only_prompt(text) and not video_pushed:
+                            push = dola_responder.direct_video_reply(ratio, duration, len(images))
+                            _reply(dp, session, ctx, headers, conversation_id, text=push,
+                                   model=upstream_model, duration=duration, ratio=ratio)
+                            video_pushed = True
+                            _emit_note_text(on_poll, f"豆包：普通对话只给了提示词，已要求直接生成视频：{push}")
+                            continue
+                        if video_pushed:
+                            raise VideoSkillUnavailableError(
+                                f"{account} 已要求豆包直接生成视频，仍由普通对话助手回复，未进入视频创作。上游原文：{text[:1000]}")
                         # 普通助手以提问收尾（例如问要不要发起生成）：先请 AI 判断，只代答一次；
                         # 判断不是「回复」或 AI 不可用时，仍按视频技能未生效结束。
                         if dola_responder.enabled() and ends_with_question(text):

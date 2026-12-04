@@ -69,6 +69,13 @@ def generic_reply(ratio=None, duration=None, attachments=0, round_no=0, dola_tex
     return f"{text}，{spec}。" if spec else f"{text}。"
 
 
+def direct_video_reply(ratio=None, duration=None, attachments=0) -> str:
+    """助手只给了提示词时的固定回复：不要提示词，直接按原要求生成视频。"""
+    spec = _spec(ratio, duration, attachments)
+    text = "不需要提示词，也不用再优化或补充，请直接按上面的提示词生成视频"
+    return f"{text}，{spec}。" if spec else f"{text}。"
+
+
 def configured(s: dict | None = None) -> bool:
     s = SETTINGS if s is None else s
     return bool(s.get("base_url") and s.get("api_key") and s.get("model"))
@@ -254,7 +261,10 @@ content：内容审核、肖像保护、版权等拒绝，必须 stop，禁止�
 reply：助手确实在等回答，可以按 original_prompt 和请求参数直接回答，或从现有选项中选择一致的项。
 不得编造缺失信息、改变内容/比例/时长/模型/参考图、虚构图片来源或授权；不得同意付费、订阅、购买。
 若要求新素材、真人授权或任务未提供的必要信息，stop 并说明。
-wait：有明确受理、排队或生成中的证据时继续等待，不得再发生成请求。已完成的回复仅整理提示词、提供脚本或推荐其他工具时，说明未进入视频创作并 stop，不要空等。
+wait：有明确受理、排队或生成中的证据时继续等待，不得再发生成请求。
+助手只整理了提示词或脚本（包括追问要不要再优化、补充负面提示词、写其他版本），又没有表示无法生成时：reply，
+明确说不需要提示词、请直接按 original_prompt 和请求参数生成视频，不要回答它关于提示词的追问。
+只推荐其他工具、或明确表示自己无法生成视频时，说明未进入视频创作并 stop，不要空等。
 文字助手自称不能生成或建议购买会员时，不能据此认定账号额度或套餐状态；没有创作权限证据时 stop 并说明未进入视频创作。
 额度不足或套餐拒绝应换号，不要回复“确认”或劝升级；无法确定时 wait。reply 用中文，不超过80字。
 """
