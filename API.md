@@ -1,4 +1,4 @@
-# stable-dola-pool 接口文档（下游对接版）
+# stable-dola-pool 接口文档
 
 > dola.com（字节 Seedance 视频模型）号池 → OpenAI 兼容视频 API 分发服务。
 > 本文档面向**下游接入方**：怎么鉴权、怎么提交任务、怎么拿视频、有哪些限制和错误码。
