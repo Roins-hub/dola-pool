@@ -796,7 +796,8 @@ def generate_doubao_video(
         plain_seen: set[int] = set()
         failure_seen: tuple = (None, 0)
         creation_confirmation = False
-        video_pushed = False      # 已因「只给提示词」要求过直接生成（每个会话只要求一次）
+        video_pushed = False      # 已要求普通助手直接生成视频
+        plain_pushes = 0          # 普通助手只给文字时已催过几次（AI 优先最多两次：AI 一次 + AI 换说法一次）
         authorized = False
         responder = dola_responder.DialogueResponder(
             prompt=prompt, ratio=ratio, duration=duration, attachments=len(images), model=display, site="豆包")
@@ -872,7 +873,7 @@ def generate_doubao_video(
                     if (not accepted and not failed and dola_responder.ai_first()
                             and not looks_like_paid_prompt(text, m["buttons"])
                             and not confirm_mismatch(text, duration=duration, model_display=display, ratio=ratio)
-                            and not (plain_chat_reply(m) and offers_only_prompt(text))
+                            and not (plain_chat_reply(m) and plain_pushes >= 2)
                             and not any(row["creation"] or row["generating"] for row in msgs if row["bot"])):
                         # 设置为「AI 优先」：文字话术先交给 AI；AI 判等待或不可用时，再走下面的程序规则。
                         # 付费确认、参数被改、只给提示词、已有创作记录仍由程序处理，AI 不能越过。
@@ -884,7 +885,11 @@ def generate_doubao_video(
                             if reply:
                                 _reply(dp, session, ctx, headers, conversation_id, text=reply,
                                        model=upstream_model, duration=duration, ratio=ratio)
-                                if plain_chat_reply(m):
+                                if plain_chat_reply(m) and (video_pushed or offers_only_prompt(text)):
+                                    # 只给提示词：AI 代替程序催直接生成；催过仍只给文字时 AI 换个说法再催一次
+                                    video_pushed = True
+                                    plain_pushes += 1
+                                elif plain_chat_reply(m):
                                     creation_confirmation = True
                                 _emit_note_text(on_poll, f"豆包：已 AI 代答：{reply}")
                                 continue
@@ -931,6 +936,7 @@ def generate_doubao_video(
                             _reply(dp, session, ctx, headers, conversation_id, text=push,
                                    model=upstream_model, duration=duration, ratio=ratio)
                             video_pushed = True
+                            plain_pushes += 1
                             responder.note(text, push)
                             _emit_note_text(on_poll, f"豆包：普通对话只给了提示词，已要求直接生成视频：{push}")
                             continue
@@ -960,6 +966,7 @@ def generate_doubao_video(
                                 _reply(dp, session, ctx, headers, conversation_id, text=ruled["reply"],
                                        model=upstream_model, duration=duration, ratio=ratio)
                                 video_pushed = True
+                                plain_pushes += 1
                                 _emit_note_text(on_poll, f"豆包：普通对话未开始生成，已程序代答：{ruled['reply']}")
                                 continue
                         raise VideoSkillUnavailableError(

@@ -348,16 +348,57 @@ def test_prompt_only_wording(text, expected):
     assert doubao_gen.offers_only_prompt(text) is expected
 
 
-@pytest.mark.parametrize('mode', ['off', 'rules', 'ai'])
+# 和任务参数一致的版本（任务 5 秒）：参数被改的回复始终由程序处理，不交给 AI
+PROMPT_ONLY_5 = PROMPT_ONLY.replace('时长15秒', '时长5秒')
+
+
+@pytest.mark.parametrize('mode', ['off', 'rules', 'ai_wait'])
 def test_prompt_only_reply_is_pushed_to_generate_once(tmp_path, monkeypatch, mode):
-    calls = stub_ai(monkeypatch, decision('stop', 'other', PROMPT_ONLY, reply=''))
+    calls = stub_ai(monkeypatch, decision('wait', 'other', PROMPT_ONLY_5, reply=''))
     monkeypatch.setattr(r, 'enabled', lambda: mode != 'off')
-    monkeypatch.setitem(r.SETTINGS, 'priority', 'ai' if mode == 'ai' else 'rules')
-    dp = _FakeDP([(0, PROMPT_ONLY, [], PLAIN), (1, FREE_ACCEPTED, [])], vid_after=1)
+    monkeypatch.setitem(r.SETTINGS, 'priority', 'ai' if mode == 'ai_wait' else 'rules')
+    dp = _FakeDP([(0, PROMPT_ONLY_5, [], PLAIN), (1, FREE_ACCEPTED, [])], vid_after=1)
     result = bounded_gen(monkeypatch, tmp_path, dp)
     assert result['site'] == 'doubao' and len(dp.replies) == 1
     assert dp.replies[0].startswith('不需要提示词') and '生成视频' in dp.replies[0]
-    assert not calls          # 只给提示词由程序处理，AI 优先也不先问 AI（AI 可能判结束）
+    # 程序优先不问 AI；AI 优先先问 AI，AI 判「继续等待」时由程序催
+    assert bool(calls) == (mode == 'ai_wait')
+
+
+def test_ai_first_prompt_only_is_answered_by_ai(tmp_path, monkeypatch):
+    # 2026-12-05：AI 优先时只给提示词也先交给 AI，AI 的回复代替程序那句固定的话
+    calls = stub_ai(monkeypatch, decision('reply', 'other', PROMPT_ONLY_5, reply='不用补充提示词，请立即生成视频。'))
+    monkeypatch.setitem(r.SETTINGS, 'priority', 'ai')
+    dp = _FakeDP([(0, PROMPT_ONLY_5, [], PLAIN), (1, FREE_ACCEPTED, [])], vid_after=1)
+    result = bounded_gen(monkeypatch, tmp_path, dp)
+    assert result['site'] == 'doubao' and dp.replies == ['不用补充提示词，请立即生成视频。'] and len(calls) == 1
+
+
+@pytest.mark.parametrize('first', ['ai', 'program'])
+def test_ai_first_retries_prompt_only_once_with_ai_then_ends(tmp_path, monkeypatch, first):
+    # 催过一次仍只给文字：AI 优先时让 AI 换个说法再催一次，还不行才结束
+    from generation_errors import VideoSkillUnavailableError
+    answers = iter([None if first == 'program' else '不用补充提示词，请立即生成视频。',
+                    '这是新的生成请求，请现在调用视频生成功能出片。', '不该发出的第三次'])
+    calls = []
+    async def analyze(text, **kwargs):
+        calls.append(kwargs.get('history'))
+        reply = next(answers)
+        if reply is None:
+            return decision('wait', 'other', text, reply=''), ''
+        return decision('reply', 'other', text, reply=reply), ''
+    monkeypatch.setattr(r, 'enabled', lambda: True)
+    monkeypatch.setattr(r, 'ai_decision_detail', analyze)
+    monkeypatch.setitem(r.SETTINGS, 'priority', 'ai')
+    again = '好的，这是优化后的提示词，要不要再补一版负面提示词？'
+    third = '这是第三版提示词，需要我再改吗？'
+    dp = _FakeDP([(0, PROMPT_ONLY_5, [], PLAIN), (1, again, [], PLAIN), (2, third, [], PLAIN)])
+    with pytest.raises(VideoSkillUnavailableError):
+        bounded_gen(monkeypatch, tmp_path, dp)
+    assert len(dp.replies) == 2 and dp.replies[1] == '这是新的生成请求，请现在调用视频生成功能出片。'
+    assert dp.replies[0].startswith('不需要提示词' if first == 'program' else '不用补充提示词')
+    assert len(calls) == 2 and calls[1]                        # 第二次判断带着第一次的回复记录
+    assert not dp.downloaded
 
 
 def test_prompt_only_again_after_push_ends_without_a_second_push(tmp_path, monkeypatch):
