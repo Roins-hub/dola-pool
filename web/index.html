@@ -679,6 +679,17 @@ input[type=checkbox]:active{transform:scale(.88)}
 .upd-steps{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
 .upscale-cell .tiny{display:block;max-width:240px;white-space:normal}
 .tiny{font-size:12.5px;color:var(--muted)}
+.st-btn{gap:3px;padding:0 6px 0 8px;cursor:pointer;font:inherit;font-size:12px;font-weight:500}
+.st-btn .sub-caret{width:10px;height:10px;stroke:currentColor;opacity:.7}
+.st-btn:hover,.st-btn[aria-expanded="true"]{filter:brightness(.96)}
+.st-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.task-menu{min-width:190px}
+.task-menu button[disabled]{color:var(--muted);cursor:not-allowed;background:transparent}
+.task-menu-note{padding:2px 12px 8px;font-size:12px;line-height:1.5;color:var(--muted);max-width:240px}
+.err-fold .err{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.err-fold.open .err{display:inline-block;-webkit-line-clamp:unset;overflow:visible}
+.link-btn{display:block;margin-top:2px;padding:0;border:0;background:none;font:inherit;font-size:12.5px;color:var(--accent);cursor:pointer}
+.link-btn:hover{text-decoration:underline}
 .err{display:inline-block;max-width:420px;white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.6;color:var(--negative)}
 .note{display:inline-block;max-width:300px;white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.6;color:var(--muted);cursor:pointer}
 .note:hover{color:var(--text)}
@@ -4073,6 +4084,86 @@ function costCell(t){
   return '<span title="'+esc(tip)+'">'+fmtDur(gen)+'</span>'
     +(queue>=5?'<div class="tiny">含排队 '+fmtDur(total)+'</div>':'');
 }
+/** 报错原文：超过约三行就收起，点「展开」看全文；展开状态跨自动刷新保留。 */
+function errBlock(t){
+  const text=String(t.error||''),k=t.id+':err';
+  if(text.length<=90)return '<span class="err">'+esc(text)+'</span>';
+  const open=OPEN_NOTES.has(k);
+  return '<div class="err-fold'+(open?' open':'')+'" data-k="'+esc(k)+'"><span class="err">'+esc(text)+'</span>'
+    +'<button type="button" class="link-btn" aria-expanded="'+open+'" onclick="toggleErr(this)">'+(open?'收起':'展开')+'</button></div>';
+}
+function toggleErr(btn){
+  const box=btn.parentElement,open=!box.classList.contains('open');
+  box.classList.toggle('open',open);btn.textContent=open?'收起':'展开';btn.setAttribute('aria-expanded',open);
+  if(open)OPEN_NOTES.add(box.dataset.k);else OPEN_NOTES.delete(box.dataset.k);
+}
+function retryOfNote(t){
+  return t.retry_of?'<div class="tiny note-line">重试自 <span translate="no" title="'+esc(t.retry_of)+'">'+esc(t.retry_of.replace('video_','').slice(0,10))+'</span></div>':'';
+}
+/* 失败状态的菜单：悬停或点击「失败」弹出，挂在 body 下（表格容器会裁掉溢出的内容） */
+let taskMenuTimer=null;
+function taskMenuEl(){
+  let m=document.getElementById('taskMenu');
+  if(!m){
+    m=document.createElement('div');m.id='taskMenu';m.className='top-menu-list task-menu';m.setAttribute('role','menu');m.hidden=true;
+    m.addEventListener('mouseenter',()=>clearTimeout(taskMenuTimer));
+    m.addEventListener('mouseleave',taskMenuLeave);
+    m.addEventListener('keydown',e=>{
+      const items=[...m.querySelectorAll('button:not([disabled])')],i=items.indexOf(document.activeElement);
+      if(e.key==='Escape'||e.key==='Tab'){e.preventDefault();closeTaskMenu(true);}
+      else if((e.key==='ArrowDown'||e.key==='ArrowUp')&&items.length){e.preventDefault();items[(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length].focus();}
+    });
+    m.addEventListener('click',e=>{const b=e.target.closest('button[data-act="retry"]');if(b&&!b.disabled)retryTask(m.dataset.id);});
+    document.body.append(m);
+  }
+  return m;
+}
+function openTaskMenu(btn,focus){
+  clearTimeout(taskMenuTimer);
+  const t=TASK_MAP[btn.dataset.id];if(!t)return;
+  const m=taskMenuEl();
+  if(!m.hidden&&m.dataset.id===t.id)return;
+  closeTaskMenu();
+  const block=t.retry_block||'';
+  m.dataset.id=t.id;
+  m.innerHTML='<button type="button" role="menuitem" data-act="retry"'+(block?' disabled':'')+'>重试生成</button>'
+    +'<div class="task-menu-note">'+esc(block||'按原参数重新提交一条新任务')+'</div>';
+  m.hidden=false;
+  const r=btn.getBoundingClientRect(),w=m.offsetWidth,h=m.offsetHeight;
+  m.style.left=Math.max(8,Math.min(r.left,innerWidth-w-8))+'px';
+  m.style.top=(r.bottom+4+h>innerHeight-8?r.top-h-4:r.bottom+4)+'px';
+  btn.setAttribute('aria-expanded','true');
+  if(focus){const b=m.querySelector('button:not([disabled])');if(b)b.focus();}
+}
+function closeTaskMenu(refocus){
+  clearTimeout(taskMenuTimer);
+  const m=document.getElementById('taskMenu');if(!m||m.hidden)return;
+  m.hidden=true;
+  const btn=[...document.querySelectorAll('.st-btn')].find(b=>b.dataset.id===m.dataset.id);
+  if(btn){btn.setAttribute('aria-expanded','false');if(refocus)btn.focus();}
+}
+function taskMenuHover(btn){clearTimeout(taskMenuTimer);taskMenuTimer=setTimeout(()=>openTaskMenu(btn),120);}
+function taskMenuLeave(){clearTimeout(taskMenuTimer);taskMenuTimer=setTimeout(()=>closeTaskMenu(),220);}
+function toggleTaskMenu(btn){
+  const m=document.getElementById('taskMenu');
+  if(m&&!m.hidden&&m.dataset.id===btn.dataset.id)closeTaskMenu();else openTaskMenu(btn,true);
+}
+function taskMenuBtnKey(e,btn){if(e.key==='ArrowDown'){e.preventDefault();openTaskMenu(btn,true);}}
+async function retryTask(id){
+  closeTaskMenu();
+  const t=TASK_MAP[id]||{};
+  if(!await confirm(dialogText`按原参数重新生成这条任务？会提交一条新任务（${pubModel(t.model)} · ${t.duration||10} 秒），由号池重新派号，消耗一个号的额度。原任务保持失败不变。`))return;
+  try{
+    const r=await api('/api/admin/tasks/'+encodeURIComponent(id)+'/retry',{method:'POST'});
+    toast('已提交重试，新任务 '+String(r.task_id||'').replace('video_','').slice(0,10));
+    loadTasks();
+  }catch(e){if(e.message!=='unauthorized')alert(dialogText`重试失败：${e.message}`);}
+}
+if(typeof document.addEventListener==='function'){
+  document.addEventListener('mousedown',e=>{if(!(e.target.closest&&e.target.closest('#taskMenu,.st-btn')))closeTaskMenu();});
+  document.addEventListener('scroll',e=>{if(!(e.target.closest&&e.target.closest('#taskMenu')))closeTaskMenu();},true);
+  window.addEventListener('resize',()=>closeTaskMenu());
+}
 async function loadTasks(){
   const r=await api('/api/admin/tasks?limit='+(SEARCH.tasks?200:50)+searchQS('tasks'));
   const tt=q('#tasksTitle');
@@ -4091,15 +4182,19 @@ async function loadTasks(){
     refCell(t)+(t.reference_source==='ai_generated'?'<div class="tiny task-source" title="调用方已声明参考图人物完全由 AI 生成；提交时附加来源说明">AI 素材</div>':''),
     accChain(t),
     (t.duration||10)+'秒'+(Number(t.video_count)>1?' × '+t.video_count:'')+(t.mode?'<div class="tiny">'+esc(t.mode)+'</div>':''),
-    sb[t.status]||'<span class="badge b-gray">'+esc(t.status)+'</span>',
+    t.status==='failed'
+      ?'<button type="button" class="badge b-red st-btn" aria-haspopup="menu" aria-expanded="false" data-id="'+esc(t.id)+'"'
+        +' onmouseenter="taskMenuHover(this)" onmouseleave="taskMenuLeave()" onclick="toggleTaskMenu(this)" onkeydown="taskMenuBtnKey(event,this)">失败'
+        +'<svg class="sub-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg></button>'
+      :(sb[t.status]||'<span class="badge b-gray">'+esc(t.status)+'</span>'),
     costCell(t),
     fmt(t.created_at),
     taskVideoCell(t),
     // 报错原文完整展示（含换行）：不再 slice(0,30)，上游「内容审核不合规 / 肖像保护 / 侵权」
     // 这类话术要能一眼看全。
-    queueNote(t)+recoverNote(t)+upstreamNote(t)+attemptHistory(t)+(t.error
-      ?'<span class="err" title="'+esc(t.error)+'">'+esc(t.error)+'</span>'
-      :((t.recover_state||t.upstream_note||queueNote(t))?'':'<span class="tiny">—</span>'))
+    retryOfNote(t)+queueNote(t)+recoverNote(t)+upstreamNote(t)+attemptHistory(t)+(t.error
+      ?errBlock(t)
+      :((t.recover_state||t.upstream_note||queueNote(t)||t.retry_of)?'':'<span class="tiny">—</span>'))
   ]);
   q('#tasksTable').innerHTML=table(
     [selAllBox('tasks'),'ID','提示词','参考图','账号','时长','状态','耗时','创建时间','视频','报错/备注'],rows);

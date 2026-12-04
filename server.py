@@ -986,10 +986,12 @@ async def _run_task(task_id, model, prompt, ratio, duration, reference_images, c
             shutil.rmtree(reference_root, ignore_errors=True)
         # 落盘的参考图只在任务**走到终态**时清理：任务被取消/服务重启时它还要留给
         # resume 用（库里存的是路径，文件删早了恢复时就报「参考图文件已丢失」）。
+        # 失败任务的参考图保留到保留期清理，面板「重试生成」要复用；成功任务立即清掉。
         row = store.get(task_id)
-        if row and row.get("status") in ("completed", "failed"):
+        if row and row.get("status") == "completed":
             cleanup_local_references(reference_images or [])
             store.update(task_id, reference_images="[]")
+        if row and row.get("status") in ("completed", "failed"):
             if row.get("work_pair_state") and row.get("recover_state") != "watching":
                 pool.discard_work_pair(_pair_state(row))
         if acquired:
@@ -1734,6 +1736,7 @@ def _maintenance() -> None:
     files = 0
     for row in removed:
         delete_reference_thumbnails(_task_reference_thumbs(row.get("reference_thumbs")))
+        cleanup_local_references(_task_reference_list(row))
         urls = [row.get("video_url")] + [item["video_url"] for item in _task_videos(row)]
         for url in set(filter(None, urls)):
             target = Path(config.DOWNLOAD_DIR) / Path(url).name
@@ -3670,7 +3673,8 @@ async def _run_test_generate(task_id: str, name: str, prompt: str,
     reference_root = None
     try:
         # 测试生成同样消耗账号额度，因此写入正式任务库，便于在任务列表追踪结果。
-        store.create(task_id, model, prompt, ratio, duration, account=name, execution_mode=execution_mode, video_count=video_count)
+        store.create(task_id, model, prompt, ratio, duration, account=name, execution_mode=execution_mode, video_count=video_count,
+                     reference_images=json.dumps(reference_images or [], ensure_ascii=False))
         started = time.time()
         attempt = {"account": name, "attempt": 1, "started_at": started,
                    "stage": "准备生成", "outcome": "running", "stages": []}
@@ -3751,12 +3755,66 @@ async def _run_test_generate(task_id: str, name: str, prompt: str,
     finally:
         if reference_root:
             shutil.rmtree(reference_root, ignore_errors=True)
-        cleanup_local_references(reference_images or [])
+        # 失败的测试任务保留参考图，面板「重试生成」要复用；保留期清理时一起删
+        if (store.get(task_id) or {}).get("status") != "failed":
+            cleanup_local_references(reference_images or [])
+            store.update(task_id, reference_images="[]")
 
 
 def _is_risk_error(err: str) -> bool:
     """仅当测试生成的失败原因是「登录态失效」时，才将任务状态标为「风控」。"""
     return "登录态失效" in (err or "")
+
+
+def _task_reference_list(row: dict) -> list[str]:
+    try:
+        refs = json.loads(row.get("reference_images") or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [r for r in refs if isinstance(r, str) and r] if isinstance(refs, list) else []
+
+
+def _retry_block(row: dict) -> str:
+    """失败任务不能重试的原因；能重试返回空串。"""
+    if row.get("status") != "failed":
+        return "只有失败的任务可以重试"
+    if _is_work_pair_task(row):
+        return "30 秒拼接任务不支持重试"
+    if row.get("recover_state") == "watching":
+        return "正在取回原会话，等取回结束再重试"
+    had_refs = bool(_task_reference_thumbs(row.get("reference_thumbs")))
+    if had_refs and not _task_reference_list(row):
+        return "参考图已清理（本功能上线前失败的任务不保留参考图），无法重试"
+    return ""
+
+
+@app.post("/api/admin/tasks/{task_id}/retry")
+async def admin_task_retry(task_id: str, x_admin_key: str | None = Header(default=None)):
+    """失败任务按原参数（提示词、模型、时长、比例、参考图、执行方式、清晰度）重新提交为一条新任务。
+
+    新任务走号池正常派号，记在面板名下（不计入原客户 Key 的用量和并发）；原任务保持失败不变。
+    """
+    _admin_auth(x_admin_key)
+    user = (ADMIN_SESSIONS.get(x_admin_key or "") or {}).get("username") or "admin"
+    row = store.get(task_id)
+    if not row:
+        raise HTTPException(404, "task not found")
+    reason = _retry_block(row)
+    if reason:
+        raise HTTPException(409, reason)
+    client = {**_anonymous_client(), "api_key_name": f"面板重试（{user}）"}
+    mode = row.get("requested_mode") or row.get("execution_mode") or "auto"
+    if mode not in work_reply.EXECUTION_MODES:
+        mode = "auto"
+    resp = await _submit_task(
+        client, row.get("model"), row.get("prompt") or "", row.get("ratio") if row.get("ratio") != "default" else None,
+        int(row.get("duration") or 10), _task_reference_list(row),
+        reference_source=row.get("reference_source") or None,
+        resolution=row.get("requested_resolution") or None, execution_mode=mode,
+        video_count=int(row.get("video_count") or 1))
+    store.update(resp.id, retry_of=task_id)
+    print(f"[retry] {task_id} → {resp.id}（{user}）", flush=True)
+    return {"ok": True, "task_id": resp.id, "retry_of": task_id}
 
 
 @app.post("/api/admin/tasks/{task_id}/recover")
@@ -4522,6 +4580,8 @@ async def admin_tasks(limit: int = 50, q: str = "", x_admin_key: str | None = He
         t.pop("upscale_job", None)
         t["upscale_public_url"] = _upscale_public_url(t)
         t["mode"] = _task_mode(t)
+        t["retry_block"] = _retry_block(t) if t.get("status") == "failed" else ""
+        t.pop("reference_images", None)   # 服务器本地路径，面板不需要
         # 排队中 / 生成中的任务带上预计耗时（与客户接口的 progress 同一口径：
         # 同时长近 3 天已完成任务的平均生成耗时，样本不足用兜底表）
         if t.get("status") in ("queued", "processing"):
@@ -4590,6 +4650,7 @@ def _delete_task_files_and_record(row: dict) -> None:
         except OSError:
             pass
     delete_reference_thumbnails(_task_reference_thumbs(row.get("reference_thumbs")))
+    cleanup_local_references(_task_reference_list(row))
     store.delete_task(row["id"])
 
 

@@ -413,8 +413,13 @@ def test_fixed_account_test_uses_reference_images_and_removes_them(tmp_path, mon
     _run(server._run_test_generate("test_refs", "db1", "湖面", "16:9", 5, "doubao-seedance-2.0-mini",
                                    reference_images=local))
     assert seen == [[True]]
+    row = server.store.get("test_refs")
+    assert json.loads(row["reference_thumbs"])
+    # 失败的测试任务保留参考图，面板「重试生成」要复用；删除任务时一并清理
+    assert row["status"] == "failed" and json.loads(row["reference_images"]) == local
+    assert Path(local[0]).exists()
+    server._delete_task_files_and_record(row)
     assert not Path(local[0]).exists()
-    assert json.loads(server.store.get("test_refs")["reference_thumbs"])
 
 
 def test_fixed_account_test_passes_reference_paths_to_the_generator(tmp_path, monkeypatch):

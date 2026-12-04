@@ -99,6 +99,8 @@ class TaskStore:
                 # 超时任务自动取回：watching（后台盯着）/ recovered（已取回）/ gave_up（放弃）
                 ("recover_state", "TEXT DEFAULT ''"),
                 ("recover_until", "REAL"),
+                # 面板「重试生成」：新任务记下原任务 ID
+                ("retry_of", "TEXT DEFAULT ''"),
                 ("recovered_at", "REAL"),
                 # dola 回执原话（面板「dola：…」）与它报的预计等待秒数
                 ("upstream_note", "TEXT"),
@@ -397,7 +399,7 @@ class TaskStore:
         cutoff = time.time() - float(retention_days) * 86400
         with _LOCK:
             rows = self._conn.execute(
-                "SELECT id, video_url, account, reference_thumbs, work_video_results FROM tasks"
+                "SELECT id, video_url, account, reference_thumbs, reference_images, work_video_results FROM tasks"
                 " WHERE status IN ('completed','failed')"
                 "   AND COALESCE(finished_at, updated_at) < ?"
                 " ORDER BY COALESCE(finished_at, updated_at) ASC",
