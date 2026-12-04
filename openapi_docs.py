@@ -12,7 +12,7 @@ DESCRIPTION = """\
 dola-pool 提供 OpenAI 兼容的视频、图片生成接口，并兼容火山 Ark 任务式协议。
 
 **鉴权**：除「模型与状态」和视频短链外，所有接口都需要请求头
-`Authorization: Bearer <API Key>`。点击右侧 **Authorize** 填入 Key 后即可在本页试调。
+`Authorization: Bearer <API Key>`。
 
 **调用流程**：提交视频任务（立即返回任务 ID 与 `queued`）→ 每 3～5 秒查询一次 →
 `status=completed` 时读取 `video_url`，或调用内容接口下载。
@@ -178,6 +178,59 @@ ARK_REQUEST = {
 
 VIDEO_EXAMPLE = {"model": "seedance-2.0-fast", "prompt": "一只猫在窗台上看雨",
                  "size": "720x1280", "duration": 10}
+IMAGE_EXAMPLE = {"model": "doubao-seedream-5.0-flash", "prompt": "雪地里的红色狐狸", "size": "1536x1024"}
+IMAGE_EDIT_EXAMPLE = {"model": "doubao-seedream-5.0-flash", "prompt": "把背景换成夜晚的城市",
+                      "reference_images": ["https://example.com/ref.jpg"]}
+ARK_EXAMPLE = {"model": "seedance-2.0-fast", "duration": 10, "ratio": "16:9", "content": [
+    {"type": "text", "text": "一只柴犬在雪地里奔跑"},
+    {"type": "image_url", "image_url": {"url": "https://example.com/dog.jpg"}}]}
+
+TASK_QUEUED = {"id": "video_5f3c2a", "status": "queued", "model": "seedance-2.0-fast",
+               "prompt": "一只猫在窗台上看雨", "execution_mode": "chat",
+               "progress": {"state": "queued", "position": 1, "ahead": 0, "eta_seconds": 260,
+                            "eta_text": "约 4 分钟", "message": "排队中，预计约 4 分钟"}}
+TASK_DONE = {"id": "video_5f3c2a", "status": "completed", "model": "seedance-2.0-fast",
+             "prompt": "一只猫在窗台上看雨", "execution_mode": "chat",
+             "video_url": "https://your-domain/v/video_5f3c2a.mp4", "error": None,
+             "progress": {"state": "done", "message": "已完成"}}
+
+
+def _json(description: str, example, schema: dict | None = None) -> dict:
+    media = {"example": example}
+    if schema:
+        media["schema"] = schema
+    return {"description": description, "content": {"application/json": media}}
+
+
+RESPONSES = {
+    ("POST", "/v1/videos/generations"): {"200": _json("任务已受理", TASK_QUEUED, {"$ref": "#/components/schemas/TaskResponse"})},
+    ("POST", "/v1/videos"): {"202": _json("任务已受理", TASK_QUEUED, {"$ref": "#/components/schemas/TaskResponse"})},
+    ("GET", "/v1/videos/{task_id}"): {"200": _json("任务信息", TASK_DONE, {"$ref": "#/components/schemas/TaskResponse"})},
+    ("GET", "/v1/videos/{task_id}/content"): {
+        "200": {"description": "视频文件", "content": {"video/mp4": {"schema": {"type": "string", "format": "binary"}}}},
+        "302": {"description": "直链交付的任务跳转到视频地址"},
+        "409": {"description": "视频尚未完成"}},
+    ("GET", "/v/{name}"): {"302": {"description": "跳转到当前有效的视频地址"},
+                           "404": {"description": "视频不存在或未完成"}},
+    ("POST", "/v1/images/generations"): {"200": _json("生成结果", {
+        "created": 1792373000, "model": "Seedream 5.0 Flash",
+        "data": [{"url": "https://your-domain/videos/img_8d1e.png"}]})},
+    ("POST", "/v1/images/edits"): {"200": _json("生成结果", {
+        "created": 1792373000, "model": "Seedream 5.0 Flash",
+        "data": [{"url": "https://your-domain/videos/img_8d1f.png"}]})},
+    ("POST", ARK_PATH): {"200": _json("任务已受理", {"id": "video_5f3c2a", "status": "queued"})},
+    ("GET", ARK_PATH + "/{task_id}"): {"200": _json("任务信息", {
+        "id": "video_5f3c2a", "model": "seedance-2.0-fast", "status": "succeeded",
+        "created_at": 1789804800, "updated_at": 1789804923,
+        "content": {"video_url": "https://your-domain/v/video_5f3c2a.mp4"}})},
+    ("GET", "/v1/models"): {"200": _json("模型列表", {"object": "list", "data": [
+        {"id": "seedance-2.0-fast", "object": "model", "owned_by": "dola-pool", "created": 0},
+        {"id": "doubao-seedance-2.0-fast", "object": "model", "owned_by": "dola-pool-doubao", "created": 0},
+        {"id": "doubao-seedream-5.0-flash", "object": "model", "owned_by": "dola-pool-doubao", "created": 0}]})},
+    ("GET", "/health"): {"200": _json("服务状态", {
+        "ok": True, "version": "2.8.9", "available": True, "pending_tasks": 0, "max_pending_tasks": 100,
+        "queue": {"queued": 0, "running": 0, "workers": 0, "typical_seconds": 260, "eta_text": "约 4 分钟"}})},
+}
 
 
 def _ref(name: str) -> dict:
@@ -209,14 +262,14 @@ def _request_bodies(path: str, method: str) -> dict | None:
         }}
     if method == "post" and path == "/v1/images/generations":
         return {"required": True, "content": {
-            "application/json": {"schema": _ref("ImageGenRequest")}}}
+            "application/json": {"schema": _ref("ImageGenRequest"), "example": IMAGE_EXAMPLE}}}
     if method == "post" and path == "/v1/images/edits":
         return {"required": True, "content": {
-            "application/json": {"schema": _ref("ImageGenRequest")},
+            "application/json": {"schema": _ref("ImageGenRequest"), "example": IMAGE_EDIT_EXAMPLE},
             "multipart/form-data": {"schema": IMAGE_MULTIPART},
         }}
     if method == "post" and path == ARK_PATH:
-        return {"required": True, "content": {"application/json": {"schema": ARK_REQUEST}}}
+        return {"required": True, "content": {"application/json": {"schema": ARK_REQUEST, "example": ARK_EXAMPLE}}}
     return None
 
 
@@ -247,15 +300,19 @@ def build_schema(app: FastAPI, version: str, request_models=()) -> dict:
             body = _request_bodies(path, method)
             if body:
                 op["requestBody"] = body
+            op["responses"] = RESPONSES[(method.upper(), path)]
             if path not in NO_AUTH_PATHS:
                 op["security"] = [{"bearer": []}]
         if not item:
             del schema["paths"][path]
+    for unused in ("HTTPValidationError", "ValidationError"):
+        schema["components"].get("schemas", {}).pop(unused, None)
     _describe_fields(schema)
     return schema
 
 
 def install(app: FastAPI, version: str, request_models=()) -> None:
+    """接管 /openapi.json；/docs 由面板同风格的 web/docs.html 渲染（见 server.py）。"""
     app.title, app.description, app.openapi_tags = TITLE, DESCRIPTION, TAGS
 
     def openapi() -> dict:

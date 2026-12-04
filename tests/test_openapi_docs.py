@@ -57,3 +57,22 @@ def test_video_create_documents_json_and_multipart(schema):
     props = schema["components"]["schemas"]["VideoGenRequest"]["properties"]
     assert {"prompt", "model", "duration", "seconds", "resolution", "execution_mode"} <= set(props)
     assert all(props[name].get("description") for name in props)
+
+
+def test_docs_page_uses_panel_style_and_swagger_is_off():
+    import server
+    from fastapi.testclient import TestClient
+    client = TestClient(server.app)
+    page = client.get("/docs")
+    assert page.status_code == 200 and "text/html" in page.headers["content-type"]
+    assert "swagger-ui" not in page.text and "--accent:#0e7a59" in page.text
+    assert "openapi.json" in page.text
+    assert client.get("/redoc").status_code != 200 or "redoc" not in client.get("/redoc").text.lower()
+
+
+def test_every_operation_has_documented_responses(schema):
+    for path, item in schema["paths"].items():
+        for method, op in item.items():
+            assert op["responses"], (method, path)
+            assert "422" not in op["responses"], (method, path)
+    assert "HTTPValidationError" not in schema["components"]["schemas"]

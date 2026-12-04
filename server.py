@@ -100,7 +100,8 @@ Path("web").mkdir(parents=True, exist_ok=True)
 
 APP_VERSION = "2.8.9"
 
-app = FastAPI(title="dola-pool", version=APP_VERSION)
+# 自带的 Swagger / ReDoc 关掉：/docs 用与管理面板同风格的 web/docs.html
+app = FastAPI(title="dola-pool", version=APP_VERSION, docs_url=None, redoc_url=None)
 
 # 浏览器直连（画布这类纯前端）需要 CORS；默认放开所有来源，
 # 用 DOLA_CORS_ORIGINS 收紧（逗号分隔）。鉴权依旧是 Bearer Key，放开来源不等于放开权限。
@@ -4718,6 +4719,12 @@ async def admin_key_delete(key: str, x_admin_key: str | None = Header(default=No
 
 # /docs 与 /openapi.json 只列调用接口（管理接口照常可用，只是不进文档）
 openapi_docs.install(app, APP_VERSION, request_models=(VideoGenRequest, ImageGenRequest))
+
+
+@app.get("/docs", include_in_schema=False)
+async def api_docs_page():
+    return FileResponse("web/docs.html", media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-cache"})
 
 # 面板单文件前端（放最后，保证上面的路由优先）
 app.mount("/", StaticFiles(directory="web", html=True), name="web")
