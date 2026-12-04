@@ -193,3 +193,25 @@ def test_release_notes_render_escapes_html_and_keeps_structure():
     assert "<li><strong>对话框</strong>：见 <a href=\"https://github.com/x/y/commit/3a\"" in out and "<code>code</code>" in out
     assert "<script>" not in out and "&lt;script&gt;" in out
     assert 'href="javascript' not in out
+
+
+def test_changelog_lists_current_and_older_versions(tmp_path, monkeypatch):
+    """版本对话框的更新说明来自随代码发布的 CHANGELOG.md：当前及之前几版，跳过还没发布的更新。"""
+    log = tmp_path / "CHANGELOG.md"
+    log.write_text("# 更新日志\n\n## 2.9.0 — 2026-12-09\n\n### 新功能\n\n- 还没发布\n\n"
+                   "## 2.8.9 — 2026-12-03\n\n### 修复\n\n- 修好 A\n\n## 2.8.8 — 2026-12-02\n\n- 修好 B\n\n"
+                   "## 2.8.7\n\n- 修好 C\n\n## 2.8.6 — 2026-11-27\n\n- 修好 D\n", encoding="utf-8")
+    monkeypatch.setattr(updater, "CHANGELOG_PATH", log)
+    monkeypatch.setitem(updater._CHANGELOG_CACHE, "key", None)
+    entries = updater.changelog("2.8.9", limit=3)
+    assert [e["version"] for e in entries] == ["2.8.9", "2.8.8", "2.8.7"]
+    assert entries[0] == {"version": "2.8.9", "date": "2026-12-03", "notes": "### 修复\n\n- 修好 A"}
+    assert entries[2]["date"] == "" and entries[2]["notes"] == "- 修好 C"
+    monkeypatch.setattr(updater, "CHANGELOG_PATH", tmp_path / "missing.md")
+    assert updater.changelog("2.8.9") == []
+
+
+def test_real_changelog_starts_at_the_app_version():
+    import server
+    entries = updater.changelog(server.APP_VERSION)
+    assert entries and entries[0]["version"] == server.APP_VERSION and entries[0]["notes"]

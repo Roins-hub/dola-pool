@@ -2162,7 +2162,7 @@ async def _update_payload(force: bool = False) -> dict:
     latest = await updater.latest_release(force=force)
     return {"current": APP_VERSION, "latest": latest,
             "available": bool(latest.get("version")) and updater.is_newer(latest["version"], APP_VERSION),
-            **updater.status()}
+            "changelog": updater.changelog(APP_VERSION), **updater.status()}
 
 
 class UpdateRequest(BaseModel):

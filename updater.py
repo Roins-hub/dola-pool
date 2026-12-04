@@ -74,6 +74,46 @@ def is_newer(candidate: str, current: str) -> bool:
     return bool(a and b and a > b)
 
 
+CHANGELOG_PATH = Path(__file__).resolve().parent / "CHANGELOG.md"
+_CHANGELOG_HEAD = re.compile(r"^##\s+v?(\d+\.\d+\.\d+)\s*(?:[—–-]+\s*(\d{4}-\d{2}-\d{2}))?")
+_CHANGELOG_CACHE: dict = {"key": None, "entries": []}
+
+
+def changelog(current: str, limit: int = 6) -> list[dict]:
+    """本地 CHANGELOG.md 里当前版本及之前的最近几版：[{version, date, notes}]（新的在前）。
+
+    更新说明随代码一起发布，不用查 GitHub；比当前版本新的段落（还没发布的）不显示。
+    """
+    try:
+        stat = CHANGELOG_PATH.stat()
+        key = (stat.st_mtime_ns, stat.st_size, current, limit)
+        if _CHANGELOG_CACHE["key"] == key:
+            return _CHANGELOG_CACHE["entries"]
+        text = CHANGELOG_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    entries: list[dict] = []
+    entry = None
+    for line in text.splitlines():
+        head = _CHANGELOG_HEAD.match(line)
+        if head:
+            entry = None
+            if len(entries) >= limit:
+                break
+            if is_newer(head.group(1), current):
+                continue
+            entry = {"version": head.group(1), "date": head.group(2) or "", "notes": []}
+            entries.append(entry)
+        elif line.startswith("## "):
+            entry = None
+        elif entry is not None:
+            entry["notes"].append(line)
+    for item in entries:
+        item["notes"] = "\n".join(item["notes"]).strip()[:8000]
+    _CHANGELOG_CACHE.update(key=key, entries=entries)
+    return entries
+
+
 # ---------------------------------------------------------------- 版本信息
 
 async def latest_release(force: bool = False) -> dict:

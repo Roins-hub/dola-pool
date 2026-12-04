@@ -259,6 +259,33 @@ select{appearance:none;-webkit-appearance:none;padding:0 34px 0 12px;cursor:poin
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%235d6361' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;background-size:16px 16px}
 select:disabled{cursor:not-allowed;opacity:.6}
 .dialog select{width:100%}
+.dialog .box:has([data-dlg="responder"]){width:520px;padding:26px 30px}
+.dialog .sw-row{display:flex;align-items:center;gap:10px;margin:0;font-size:13.5px;font-weight:500;color:var(--text)}
+.dlg-more{margin:10px 0 4px;font-size:12.5px;color:var(--muted)}
+.dlg-more summary{display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--accent);list-style:none;user-select:none}
+.dlg-more summary::-webkit-details-marker{display:none}
+.dlg-more summary::after{content:"";width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);transition:transform var(--t-ui)}
+.dlg-more[open] summary::after{transform:translateY(1px) rotate(-135deg)}
+.dlg-more ul{margin:8px 0 0;padding-left:18px;line-height:1.7}
+.dlg-more li{margin:3px 0}
+.dlg-sec{margin-top:18px;padding:16px 18px;background:var(--raised);border-radius:10px}
+.dlg-sec .hint{margin-top:8px}
+.dlg-sec .dlg-note{margin-top:12px;padding-top:12px;border-top:1px solid var(--border);font-size:12px}
+.field-row{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:16px}
+.field-lbl{font-size:13.5px;font-weight:500;color:var(--text)}
+.pick-btn{display:inline-flex;align-items:center;justify-content:space-between;gap:10px;min-width:190px;height:34px;padding:0 12px;
+  border:1px solid var(--border);border-radius:var(--radius-control);background:var(--surface);font:inherit;font-size:13.5px;color:var(--text);cursor:pointer}
+.pick-btn:hover{border-color:#c5ccc8}
+.pick-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.pick-btn .sub-caret{transition:transform var(--t-ui)}
+.pick-btn[aria-expanded="true"] .sub-caret{transform:rotate(180deg)}
+.dlg-sub{font-size:14px;font-weight:600;margin:24px 0 -4px}
+.pick-list{z-index:130}
+.pick-list button{display:flex;flex-direction:column;gap:2px;padding:9px 12px;white-space:normal}
+.pick-list .pick-title{font-size:13.5px;color:var(--text)}
+.pick-list .pick-desc{font-size:12px;color:var(--muted);line-height:1.55}
+.pick-list button[aria-selected="true"]{background:var(--accent-soft)}
+.pick-list button[aria-selected="true"] .pick-title{color:var(--accent);font-weight:500}
 .combo-row{display:flex;gap:8px;align-items:stretch}
 .combo-row input{flex:1;min-width:0}
 .combo-row .btn{flex:none;white-space:nowrap}
@@ -616,7 +643,29 @@ input[type=checkbox]:active{transform:scale(.88)}
 .upd-notes li{margin:4px 0}
 .upd-notes code{font-size:12px}
 .upd-last{margin:4px 0 10px}
-.dialog .box:has([data-dlg="update"]){width:560px}
+.dialog .box:has([data-dlg="update"]){width:620px}
+.upd-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:16px 18px;background:var(--raised);border-radius:10px}
+.upd-cur{font-size:24px;font-weight:600;letter-spacing:-.01em;font-variant-numeric:tabular-nums;line-height:1.2;color:var(--text)}
+.upd-meta{margin-top:4px;font-size:12.5px;color:var(--muted)}
+.upd-head .badge{flex:none;margin-top:4px}
+.upd-head+.upd-last{margin-top:10px}
+.upd-log-head{display:flex;align-items:baseline;justify-content:space-between;margin:22px 0 8px}
+.upd-log-head h3{font-size:14px;font-weight:600}
+.upd-log-head a{font-size:12.5px;color:var(--accent);text-decoration:none}
+.upd-log-head a:hover{text-decoration:underline}
+.upd-log{max-height:46vh;overflow:auto;border:1px solid var(--border);border-radius:10px;overscroll-behavior:contain}
+.upd-ver+.upd-ver{border-top:1px solid var(--border)}
+.upd-ver summary{display:flex;align-items:center;gap:10px;padding:11px 16px;cursor:pointer;list-style:none;user-select:none}
+.upd-ver summary::-webkit-details-marker{display:none}
+.upd-ver summary:hover{background:var(--hover)}
+.upd-ver summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.upd-v{font-size:13.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--text)}
+.upd-tag{font-size:11.5px;padding:1px 7px;border-radius:999px;background:var(--active);color:var(--muted)}
+.upd-tag.new{background:var(--accent-soft);color:var(--accent)}
+.upd-date{margin-left:auto;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.upd-ver .sub-caret{transition:transform var(--t-ui)}
+.upd-ver[open] .sub-caret{transform:rotate(180deg)}
+.upd-ver .upd-notes{max-height:none;overflow:visible;border-radius:0;background:transparent;padding:2px 16px 14px 16px}
 /* 新版本提醒：右下角卡片，看过（查看 / 稍后）的版本不再弹 */
 .upd-notice{position:fixed;right:20px;bottom:20px;z-index:110;width:340px;max-width:calc(100vw - 32px);background:var(--surface);
   border-radius:12px;padding:16px 18px 14px;box-shadow:var(--float);transform:translateY(12px);opacity:0;
@@ -897,7 +946,7 @@ let autoRefresh=true, curTab='dash', timer=null;
 function q(s){return document.querySelector(s);}
 let dialogEpoch=0;
 function show(id){document.getElementById(id).style.display='flex';}
-function hide(id){if(id==='dlg'){dialogEpoch++;stopAppleProgress();if(typeof closeModelList==='function')closeModelList();['#f_ppass','#f_pass','#appleCode'].forEach(s=>{const pw=q(s);if(pw)pw.value='';});const pw=q('#f_ppass');if(pw)pw.type='password';}document.getElementById(id).style.display='none';}
+function hide(id){if(id==='dlg'){dialogEpoch++;stopAppleProgress();if(typeof closeModelList==='function')closeModelList();if(typeof closePriorityList==='function')closePriorityList();['#f_ppass','#f_pass','#appleCode'].forEach(s=>{const pw=q(s);if(pw)pw.value='';});const pw=q('#f_ppass');if(pw)pw.type='password';}document.getElementById(id).style.display='none';}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 /** 用户 / 上游数据（账号名、代理名、备注、dola 原话…）：转义并标 translate="no"，面板多语言不会把它当文案改写 */
 function noTr(s){return '<span translate="no">'+esc(s)+'</span>';}
@@ -1462,20 +1511,43 @@ function renderUpdate(info){
         +(info.mode==='docker'?'<p class="hint">手动更新：在 docker-compose.yml 所在目录执行 docker compose pull && docker compose up -d</p>'
           :'<p class="hint">安装更新程序：sudo bash deploy/install-updater.sh</p>');
   }
+  // 轮询会反复重画：记住展开了哪几版、列表滚到哪里
+  const box=q('#dlgBox'),same=box.querySelector('[data-dlg="update"]');
+  const opened=same?[...box.querySelectorAll('details.upd-ver')].filter(d=>d.open).map(d=>d.dataset.v):null;
+  const logTop=same&&box.querySelector('.upd-log')?box.querySelector('.upd-log').scrollTop:0,boxTop=same?box.scrollTop:0;
+  const status=running?'<span class="badge b-blue">更新中</span>'
+    :info.available?`<span class="badge b-green">可更新到 v${esc(latest.version)}</span>`
+    :latest.version?'<span class="badge b-gray">已是最新</span>':'';
+  const log=[];
+  if(info.available&&latest.notes)log.push({version:latest.version,date:(latest.published_at||'').slice(0,10),notes:latest.notes,tag:'新版本'});
+  for(const e of info.changelog||[])if(!log.some(x=>x.version===e.version))log.push({...e,tag:e.version===info.current?'当前版本':''});
+  const openDefault=log.length?log[0].version:'';
+  const logHtml=log.map(e=>{
+    const open=opened?opened.includes(e.version):e.version===openDefault;
+    return `<details class="upd-ver" data-v="${esc(e.version)}" ${open?'open':''}><summary>
+        <span class="upd-v" translate="no">v${esc(e.version)}</span>
+        ${e.tag?`<span class="upd-tag${e.tag==='新版本'?' new':''}">${e.tag}</span>`:''}
+        <span class="upd-date" translate="no">${esc(e.date||'')}</span>
+        <svg class="sub-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg></summary>
+      <div class="upd-notes" translate="no">${renderNotes(e.notes)||'<p>（没有说明）</p>'}</div></details>`;
+  }).join('');
   showDlg(`<h2 data-dlg="update">版本</h2>
-    <p class="hint">当前版本 <strong translate="no">v${esc(info.current)}</strong> · <span>${modeText}</span>
-      · 最新正式版 <strong translate="no">${latest.version?'v'+esc(latest.version):'—'}</strong>
-      ${latest.published_at?`<span class="tiny" translate="no">（${esc(latest.published_at.slice(0,10))}）</span>`:''}</p>
+    <div class="upd-head">
+      <div><div class="upd-cur" translate="no">v${esc(info.current)}</div>
+        <div class="upd-meta">当前版本 · ${modeText}${latest.version?` · 最新正式版 <span translate="no">v${esc(latest.version)}</span>`:''}${latest.published_at?`<span translate="no">（${esc(latest.published_at.slice(0,10))}）</span>`:''}</div></div>
+      ${status}
+    </div>
     ${latest.error?`<p class="hint">查询 GitHub 失败：${noTr(latest.error)}</p>`:''}
-    ${!info.available&&!running&&latest.version?'<p class="hint">已是最新版本。</p>':''}
     ${updateProgressHtml(info)}
-    ${info.available&&latest.notes?`<div class="upd-notes" translate="no">${renderNotes(latest.notes)}</div>`:''}
     ${info.available&&!running?'<p class="hint">更新时会暂停派新单，等正在生成的任务完成后再换版本并重启（约 1～3 分钟）；新提交的任务排队等待，更新后自动继续。更新前自动备份代码和数据库，失败自动回滚。</p>':''}
+    ${log.length?`<div class="upd-log-head"><h3>更新说明</h3><a href="${PROJECT_URL}/blob/main/CHANGELOG.md" target="_blank" rel="noopener">完整更新日志</a></div>
+      <div class="upd-log">${logHtml}</div>`:''}
     <div class="row">${action}
       <a class="btn" href="${PROJECT_URL}" target="_blank" rel="noopener" aria-label="GitHub 项目"><svg viewBox="0 0 24 24" aria-hidden="true" style="width:15px;height:15px;fill:currentColor"><path d="M12 2.5a9.5 9.5 0 0 0-3 18.52c.48.09.65-.21.65-.46v-1.67c-2.65.58-3.21-1.12-3.21-1.12-.44-1.1-1.07-1.4-1.07-1.4-.87-.59.07-.58.07-.58.96.07 1.47.99 1.47.99.86 1.47 2.25 1.05 2.8.8.09-.62.34-1.05.61-1.29-2.12-.24-4.35-1.06-4.35-4.72 0-1.04.37-1.89.98-2.56-.1-.24-.43-1.21.09-2.52 0 0 .8-.26 2.62.98a9.14 9.14 0 0 1 4.77 0c1.82-1.24 2.62-.98 2.62-.98.52 1.31.19 2.28.09 2.52.61.67.98 1.52.98 2.56 0 3.67-2.23 4.48-4.36 4.72.35.3.65.87.65 1.75v2.59c0 .25.17.55.66.46A9.5 9.5 0 0 0 12 2.5Z"/></svg>GitHub 项目</a>
       ${latest.url?`<a class="btn" href="${esc(latest.url)}" target="_blank" rel="noopener">发布说明</a>`:''}
       <button class="btn" onclick="checkUpdateNow()">检查更新</button>
       <button class="btn" onclick="closeUpdate()">关闭</button></div>`);
+  if(same){const l=box.querySelector('.upd-log');if(l)l.scrollTop=logTop;box.scrollTop=boxTop;}
 }
 async function openUpdate(){
   showDlg('<h2>版本</h2><p class="hint">正在查询版本信息…</p>');
@@ -1561,23 +1633,88 @@ async function saveWork15Settings(){
 }
 
 /* ---- AI 代答：Dola / 豆包的对话判断与受约束回复 ---- */
+/* 处理顺序：和设置二级菜单一样的浮层列表（挂在 body 下，弹窗盒子带 transform） */
+const RP_PRIORITY={
+  rules:{title:'程序规则优先（默认）',desc:'先按已知话术处理，程序认不出的回复再问 AI。'},
+  ai:{title:'AI 优先',desc:'豆包的文字回复先交给 AI 判断；AI 判断「继续等待」或请求失败时，再用程序规则。'},
+};
+function priorityListEl(){
+  let list=document.getElementById('rpPriorityList');
+  if(!list){
+    list=document.createElement('div');list.id='rpPriorityList';list.className='top-menu-list pick-list';
+    list.setAttribute('role','listbox');list.setAttribute('aria-label','处理顺序');list.hidden=true;
+    list.addEventListener('keydown',priorityListKey);
+    document.body.append(list);
+  }
+  return list;
+}
+function openPriorityList(){
+  const btn=q('#rpPriority');if(!btn)return;
+  const list=priorityListEl(),cur=btn.dataset.v;
+  list.innerHTML=Object.entries(RP_PRIORITY).map(([v,o])=>
+    `<button type="button" role="option" data-v="${v}" aria-selected="${v===cur}" onclick="pickPriority('${v}')">
+      <span class="pick-title">${esc(o.title)}</span><span class="pick-desc">${esc(o.desc)}</span></button>`).join('');
+  list.hidden=false;
+  const r=btn.getBoundingClientRect(),w=Math.max(r.width,300),h=list.offsetHeight;
+  list.style.width=w+'px';
+  list.style.left=Math.max(8,Math.min(r.right-w,innerWidth-w-8))+'px';
+  list.style.top=(r.bottom+4+h>innerHeight-8&&r.top-h-4>8?r.top-h-4:r.bottom+4)+'px';
+  btn.setAttribute('aria-expanded','true');
+  (list.querySelector('[aria-selected="true"]')||list.querySelector('button')).focus();
+}
+function closePriorityList(refocus){
+  const list=document.getElementById('rpPriorityList');if(!list||list.hidden)return;
+  list.hidden=true;
+  const btn=q('#rpPriority');if(btn){btn.setAttribute('aria-expanded','false');if(refocus)btn.focus();}
+}
+function togglePriorityList(){const l=document.getElementById('rpPriorityList');if(l&&!l.hidden)closePriorityList(true);else openPriorityList();}
+function pickPriority(v){
+  const btn=q('#rpPriority'),o=RP_PRIORITY[v];if(!btn||!o)return;
+  btn.dataset.v=v;btn.querySelector('span').textContent=o.title;
+  const d=q('#rpPriorityDesc');if(d)d.textContent=o.desc;
+  closePriorityList(true);
+}
+function priorityBtnKey(e){
+  if(['ArrowDown','ArrowUp','Enter',' '].includes(e.key)){e.preventDefault();openPriorityList();}
+}
+function priorityListKey(e){
+  const opts=[...e.currentTarget.querySelectorAll('button')],i=opts.indexOf(document.activeElement);
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();opts[(i+(e.key==='ArrowDown'?1:-1)+opts.length)%opts.length].focus();}
+  else if(e.key==='Escape'||e.key==='Tab'){e.preventDefault();e.stopPropagation();closePriorityList(true);}
+}
+if(typeof document.addEventListener==='function'){
+  document.addEventListener('mousedown',e=>{if(!(e.target.closest&&e.target.closest('#rpPriorityList,#rpPriority')))closePriorityList();});
+  window.addEventListener('resize',()=>closePriorityList());
+  document.addEventListener('scroll',e=>{if(!(e.target.closest&&e.target.closest('#rpPriorityList')))closePriorityList();},true);
+}
 async function openResponderSettings(){
   showDlg(`<h2>AI 代答</h2><p class="hint">正在读取设置…</p>`);
   const epoch=dialogEpoch;
   try{
     const c=await api('/api/admin/settings/responder');
     if(epoch!==dialogEpoch)return;
-    showDlg(`<h2>AI 代答</h2>
-      <p class="hint">Dola 或豆包没有开始生成时，程序先识别明确的额度、权限和内容拒绝；遇到未知回复，再请 AI 判断回复、换号、等待或结束，并保留判断原因和上游原文。</p>
-      <p class="hint">AI 只按原提示词和参数回答，不改模型、时长、比例或参考图，不确认付费。已接单或正在生成时继续查询原会话；内容审核拒绝直接结束。每个会话最多判断 3 次，每个任务最多因 AI 判断换号 2 次。</p>
-      <p class="hint">工作模式选择题会优先请 AI 选择已有选项；未开启、请求失败或答案不匹配时，使用推荐／确认／第一个的规则选择。</p>
-      <label class="sw-row" style="margin-top:14px"><span class="sw"><input type="checkbox" id="rpEnabled" ${c.enabled?'checked':''}><i></i></span>开启 AI 代答</label>
-      <label>处理顺序</label>
-      <div role="radiogroup" aria-label="处理顺序">
-        <label style="display:flex;align-items:center;gap:8px;font-weight:400;margin:4px 0"><input type="radio" name="rpPriority" value="rules" ${c.priority!=='ai'?'checked':''}> 程序规则优先（默认）：先按已知话术处理，认不出的再问 AI</label>
-        <label style="display:flex;align-items:center;gap:8px;font-weight:400;margin:4px 0"><input type="radio" name="rpPriority" value="ai" ${c.priority==='ai'?'checked':''}> AI 优先：豆包的文字回复先交给 AI；AI 判断「继续等待」或请求失败时再用程序规则</label>
+    const pri=c.priority==='ai'?'ai':'rules';
+    showDlg(`<h2 data-dlg="responder">AI 代答</h2>
+      <p class="hint">Dola 或豆包没有开始生成、回了一段程序认不出的话时，请 AI 判断该回复、换号、等待还是结束。</p>
+      <details class="dlg-more"><summary>判断规则</summary><ul>
+        <li>程序先识别明确的额度、权限和内容拒绝；判断原因和上游原文都会记在任务里。</li>
+        <li>AI 只按原提示词和参数回答，不改模型、时长、比例或参考图，不确认付费。</li>
+        <li>已接单或正在生成时继续查询原会话；内容审核拒绝直接结束。</li>
+        <li>每个会话最多判断 3 次，每个任务最多因 AI 判断换号 2 次。</li>
+        <li>工作模式的选择题优先请 AI 选已有选项；未开启、请求失败或答案不匹配时，按推荐 / 确认 / 第一个选择。</li>
+      </ul></details>
+      <div class="dlg-sec">
+        <label class="sw-row"><span class="sw"><input type="checkbox" id="rpEnabled" ${c.enabled?'checked':''}><i></i></span>开启 AI 代答</label>
+        <div class="field-row">
+          <span class="field-lbl" id="rpPriorityLbl">处理顺序</span>
+          <button type="button" class="pick-btn" id="rpPriority" data-v="${pri}" aria-haspopup="listbox" aria-expanded="false"
+            aria-labelledby="rpPriorityLbl rpPriority" onclick="togglePriorityList()" onkeydown="priorityBtnKey(event)"><span>${RP_PRIORITY[pri].title}</span>
+            <svg class="sub-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg></button>
+        </div>
+        <p class="hint" id="rpPriorityDesc">${RP_PRIORITY[pri].desc}</p>
+        <p class="hint dlg-note">两种顺序下，生成标记、失败卡片、授权卡、付费确认和被改动的时长 / 模型都由程序处理。Dola 认不出的追问本来就先问 AI，这个选项目前只影响豆包。</p>
       </div>
-      <p class="hint">两种顺序下，生成标记、失败卡片、授权卡、付费确认和被改动的时长 / 模型都由程序处理。Dola 认不出的追问本来就先问 AI，这个选项目前只调整豆包。</p>
+      <h3 class="dlg-sub">AI 接口</h3>
       <label for="rpBase">接口地址（兼容 OpenAI）</label>
       <input id="rpBase" placeholder="https://你的网关/v1" value="${esc(c.base_url||'')}" autocomplete="off" spellcheck="false">
       <label for="rpKey">API Key</label>
@@ -1598,8 +1735,8 @@ async function openResponderSettings(){
 }
 async function saveResponderSettings(){
   const fb=q('#rpFeedback'),btn=q('#rpSave');if(!btn||btn.disabled)return;
-  const pr=q('input[name=rpPriority]:checked');
-  const body={enabled:q('#rpEnabled').checked,base_url:q('#rpBase').value.trim(),model:q('#rpModel').value.trim(),priority:pr?pr.value:'rules'};
+  const pr=q('#rpPriority');
+  const body={enabled:q('#rpEnabled').checked,base_url:q('#rpBase').value.trim(),model:q('#rpModel').value.trim(),priority:pr&&pr.dataset.v==='ai'?'ai':'rules'};
   const key=q('#rpKey').value.trim();if(key)body.api_key=key;
   btn.disabled=true;fb.textContent='正在保存…';
   try{
@@ -1694,8 +1831,8 @@ document.addEventListener('scroll',e=>{if(!(e.target.closest&&e.target.closest('
 async function testResponder(){
   const fb=q('#rpFeedback'),btn=q('#rpTest');if(!btn||btn.disabled)return;
   // 用框里当前填的内容测试，不需要先保存；Key 留空则沿用已保存的
-  const pr=q('input[name=rpPriority]:checked');
-  const body={enabled:q('#rpEnabled').checked,base_url:q('#rpBase').value.trim(),model:q('#rpModel').value.trim(),priority:pr?pr.value:'rules'};
+  const pr=q('#rpPriority');
+  const body={enabled:q('#rpEnabled').checked,base_url:q('#rpBase').value.trim(),model:q('#rpModel').value.trim(),priority:pr&&pr.dataset.v==='ai'?'ai':'rules'};
   const key=q('#rpKey').value.trim();if(key)body.api_key=key;
   btn.disabled=true;fb.textContent='正在测试（用当前填写的内容，最多约 25 秒）…';
   try{
@@ -4210,7 +4347,7 @@ async function copy(text){
   }
 }
 
-function showDlg(html){dialogEpoch++;stopAppleProgress();if(typeof closeModelList==='function')closeModelList();q('#dlgBox').innerHTML=html;show('dlg');}
+function showDlg(html){dialogEpoch++;stopAppleProgress();if(typeof closeModelList==='function')closeModelList();if(typeof closePriorityList==='function')closePriorityList();q('#dlgBox').innerHTML=html;show('dlg');}
 
 /* ---- 压力测试 ---- */
 let stressPollTimer=null;
