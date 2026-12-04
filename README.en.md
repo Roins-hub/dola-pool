@@ -308,6 +308,17 @@ See [`ISOLATION.md`](ISOLATION.md) (Chinese) for the full steps.
 - **dola watermark**: the pool downloads the watermark-free version of the same video from dola's own response (`lr=unwatermarked`) and does not alter the frames. The third-party parsing service is off by default (`DOLA_PURE_REMOVE_WATERMARK=0`); see [`USAGE.md`](USAGE.md#7-去水印说明) for how it works and the risks.
 - **Credentials**: `accounts/`, `*.db`, `dola.env`, `cookies.txt` and `downloads/` are git-ignored. Never commit real credentials.
 
+## Support the project
+
+If dola-pool saved you time, you can buy the author a milk tea 🧋 by scanning one of the codes below. It's entirely optional and doesn't change anything about the project or support.
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/sponsor-wechat.png" width="200" alt="WeChat Pay tip code"><br>WeChat Pay</td>
+    <td align="center"><img src="assets/sponsor-alipay.png" width="200" alt="Alipay QR code"><br>Alipay</td>
+  </tr>
+</table>
+
 ## License
 
 This project's own code is released under the [MIT License](LICENSE). The following are not part of this project and are not covered by it:

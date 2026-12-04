@@ -298,6 +298,17 @@ DOLA_MIN_SUBMIT_INTERVAL_SECONDS=15
 - **dola 水印**：号池下载的是 dola 返回数据里同一条视频的无水印版本（`lr=unwatermarked`），不对画面做处理。第三方解析接口默认关闭（`DOLA_PURE_REMOVE_WATERMARK=0`），原理与风险见 [`USAGE.md`](USAGE.md#7-去水印说明)。
 - **凭据安全**：`accounts/`、`*.db`、`dola.env`、`cookies.txt`、`downloads/` 都已加入忽略列表，切勿提交真实凭据。
 
+## 赞赏支持
+
+觉得项目有用、帮到了你的话，可以扫码请作者喝杯奶茶 🧋。赞赏全凭自愿，不影响任何功能和交流群答疑。
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/sponsor-wechat.png" width="200" alt="微信赞赏码"><br>微信</td>
+    <td align="center"><img src="assets/sponsor-alipay.png" width="200" alt="支付宝收款码"><br>支付宝</td>
+  </tr>
+</table>
+
 ## 许可协议
 
 本项目自己的代码以 [MIT 协议](LICENSE) 开源。以下内容不属于本项目，不在 MIT 授权范围内：
