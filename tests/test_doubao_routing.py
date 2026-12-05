@@ -42,7 +42,14 @@ def test_doubao_native_video_payload_includes_current_web_creation_routing_field
     assert payload['option']['conversation_mode'] == 1
     assert payload['option']['is_old_user'] is True
     assert payload['option']['support_lazy_fetch_stream'] is True
-    assert payload['option']['collect_id'] and payload['option']['collect_id'] == payload['ext']['collection_id']
+    # 2026-12-05 网页（pc_version 3.48.5）：collect_id / collection_id 空串，ext 不带 fp，带定位权限状态
+    assert payload['option']['collect_id'] == '' and payload['ext']['collection_id'] == ''
+    assert 'fp' not in payload['ext'] and payload['ext']['commerce_credit_config_enable'] == '0'
+    assert [p['permission_name'] for p in payload['client_meta']['local_permissions']] == [
+        'ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'ACCESS_BACKGROUND_LOCATION']
+    assert payload['messages'][-1]['content_block'][0]['extra_info'] == {}
+    assert payload['messages'][-1]['content_block'][0]['content']['text_block']['text'] == '生成视频：一只猫微笑，10s，720p'
+    assert doubao_site.PC_VERSION == '3.48.5'
     assert payload['option']['general_task_param'] == {'server_do_compare': True}
     assert payload['option']['queue_client_state']['queue_submit_mode'] == 2
     assert payload['option']['aggregate_params']['conversation_mode'] == '1'
@@ -56,6 +63,9 @@ def test_doubao_native_video_payload_includes_current_web_creation_routing_field
                                                      'seedance_v2.0', '16:9')
     assert 'conversation_mode' not in dola_payload['option']
     assert 'general_task_param' not in dola_payload['ext']
+    assert dola_payload['ext']['fp'] == 'test' and dola_payload['option']['collect_id']
+    assert 'local_permissions' not in dola_payload['client_meta']
+    assert 'extra_info' not in dola_payload['messages'][-1]['content_block'][0]
 
 
 def test_markdown_removed_from_ai_evidence_is_still_the_same_original_quote():

@@ -40,7 +40,7 @@ def test_cookie_fingerprint_and_saved_device_survive_new_sessions_without_cross_
             assert ctx["fp"] == "verify_doubao"
             assert ctx["web_id"] == ctx["tea_uuid"] == "web" and ctx["device_id"] == "device"
             assert session.cookies.get("s_v_web_id", domain=".doubao.com") == ctx["fp"]
-            assert "157" in headers["User-Agent"] and "Microsoft Edge" in db.ajax_headers()["sec-ch-ua"]
+            assert "158" in headers["User-Agent"] and "Microsoft Edge" in db.ajax_headers()["sec-ch-ua"]
             assert db.SIGNER_ENV["BDMS_USER_AGENT"] == headers["User-Agent"]
             assert db.base_params(ctx)["tz_name"] == "Asia/Shanghai"
         finally:

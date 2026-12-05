@@ -97,7 +97,7 @@ def test_doubao_protocol_instance_is_isolated():
     ctx = {"fp": "verify_x"}
     payload, _, _ = db.build_payload([], "一只橘猫", ctx, 7, "seedance_v2.0_mini", "16:9")
     text = payload["messages"][-1]["content_block"][0]["content"]["text_block"]["text"]
-    assert text == "生成视频：一只橘猫，16:9，7s"
+    assert text == "生成视频：一只橘猫，16:9，7s，720p"
     ability = json.loads(payload["chat_ability"]["ability_param"])
     assert ability["model"] == "seedance_v2.0_mini" and ability["duration"] == 7
     assert ability["ratio"] == "16:9"
@@ -105,7 +105,7 @@ def test_doubao_protocol_instance_is_isolated():
     assert ability["input_box_content"]["user_input_content"] == "一只橘猫"
     # 比例「自动」不写进文字
     payload, _, _ = db.build_payload([], "一只橘猫", ctx, 5, "seedance_v2.0_mini", "auto")
-    assert payload["messages"][-1]["content_block"][0]["content"]["text_block"]["text"] == "生成视频：一只橘猫，5s"
+    assert payload["messages"][-1]["content_block"][0]["content"]["text_block"]["text"] == "生成视频：一只橘猫，5s，720p"
     # dola 不受影响：30 秒照旧强制 2.5，提示词照旧带比例
     payload, _, _ = dola.build_payload([], "一只橘猫", ctx, 30, "seedance_v2.0", "16:9")
     assert json.loads(payload["chat_ability"]["ability_param"])["model"] == "seedance_v2.5"

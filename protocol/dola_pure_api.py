@@ -1793,6 +1793,7 @@ def build_text_block(text: str) -> dict[str, Any]:
         "block_id": str(uuid.uuid4()),
         "parent_id": "",
         "meta_info": [],
+        **({"extra_info": {}} if SITE == "doubao" else {}),
         "append_fields": [],
     }
 
@@ -1802,7 +1803,8 @@ def build_prompt_text(prompt: str, ratio: str | None, duration: int | None = Non
     if SITE == "doubao":
         # 豆包的视频智能体从**消息文字**里读比例和时长（ability_param 里的它不认）：
         # 不写「，5s」它自己挑时长（实测 5 秒请求被改成 15 秒）；不写「，9:16」它按 16:9 出片。
-        # 网页版的写法就是「生成视频：<提示词>，9:16，5s」；比例「自动」时不写。
+        # 网页版的写法就是「生成视频：<提示词>，9:16，5s，720p」；比例「自动」时不写比例。
+        # 2026-12-05 网页抓包：末尾带清晰度「720p」（与 ability_param.resolution 一致）。
         body = prompt[len("生成视频："):] if prompt.startswith("生成视频：") else prompt
         ratio_value = normalize_ratio(ratio)
         parts = [f"生成视频：{body}"]
@@ -1810,6 +1812,7 @@ def build_prompt_text(prompt: str, ratio: str | None, duration: int | None = Non
             parts.append(ratio_value)
         if duration:
             parts.append(f"{int(duration)}s")
+        parts.append("720p")
         return "，".join(parts)
     ratio_value = normalize_ratio(ratio)
     if ratio_value and ratio_value not in prompt and "画面比例" not in prompt:
@@ -1936,7 +1939,8 @@ def build_payload(
     attachment_msg_id = local_message_id or str(uuid.uuid1())
     audios = audios or []
     text_msg_id = str(uuid.uuid4()) if (images or audios) else attachment_msg_id
-    collect_id = str(uuid.uuid4())
+    # 2026-12-05 豆包网页首轮：option.collect_id 和 ext.collection_id 都是空串（12-01 时是同一个 uuid）
+    collect_id = "" if (SITE == "doubao" and video_ability) else str(uuid.uuid4())
     prompt_text = build_prompt_text(prompt, ratio_value, duration) if video_ability else (prompt or "")
     messages: list[dict[str, Any]] = []
     if images or audios:
@@ -1985,6 +1989,7 @@ def build_payload(
     })
     if SITE == "doubao" and video_ability:
         option["is_old_user"] = True
+        option["is_from_click_softlink"] = False
 
     ext: dict[str, Any] = {
         "fp": ctx["fp"],
@@ -2001,6 +2006,7 @@ def build_payload(
                 "general_task_param": compact_json({"server_do_compare": True}),
                 "is_finish": "1",
             })
+            ext.pop("fp", None)        # 2026-12-05 网页首轮 ext 不带 fp（查询参数里有）
         if len(images) > 1:
             ext["multi_image_count"] = str(len(images))
         if need_create:
@@ -2023,6 +2029,9 @@ def build_payload(
             "bot_id": BOT_ID,
             "last_section_id": section_id,
             "last_message_index": last_message_index,
+            **({"local_permissions": [{"permission_name": name, "status": 3} for name in (
+                "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION", "ACCESS_BACKGROUND_LOCATION")]}
+               if SITE == "doubao" and video_ability else {}),
         },
         "messages": messages,
         "option": option,

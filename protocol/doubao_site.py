@@ -19,9 +19,9 @@ BOT_ID = "7338286299411103781"
 IMAGEX_REGION = "cn-north-1"
 UPLOAD_SCENE_ID = "5"          # 豆包网页 prepare_upload 的 scene_id（dola 是 "4"）
 REGION = "CN"
-PC_VERSION = "3.45.5"
+PC_VERSION = "3.48.5"          # 2026-12-05 网页（新版「豆包工作」界面）抓包
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-              "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0")
+              "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0")
 # 签名器页面环境：域名 / aid；/creativity（无水印下载接口）也要签
 SIGNER_ENV = {"BDMS_HOST": HOST, "BDMS_AID": AID, "BDMS_EXTRA_PATHS": "/creativity",
               "BDMS_USER_AGENT": USER_AGENT}
