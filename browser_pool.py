@@ -2599,9 +2599,14 @@ class BrowserPool:
                 on_wait=on_wait, attempt_timeout=attempt_timeout, on_dispatch=on_dispatch,
                 on_attempt_end=on_attempt_end, on_pair_state=on_pair_state, pair_state=pair_state,
                 excluded_accounts=excluded_accounts)
-        if on_wait:
-            on_wait("排队中：等待全局并发名额")
-        async with self.semaphore:
+        gate = self.semaphore
+        limit, active = getattr(gate, "limit", 0), getattr(gate, "active", 0)
+        if on_wait and limit and active >= limit:
+            # 只在真的满了才这样写；「不限」或还有空位时不会在这里等
+            on_wait(f"排队中：等待全局并发名额（上限 {limit}，占用 {active}）")
+        async with gate:
+            if on_wait:
+                on_wait("排队中：正在挑选可用账号（派单前检查登录）")
             dispatched = False
             if attempt_timeout is not None:
                 deadline = time.time() + max(1, config.MAX_QUEUE_WAIT_SECONDS)
