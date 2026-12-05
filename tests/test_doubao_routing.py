@@ -444,3 +444,18 @@ def test_direct_video_reply_restates_parameters_only():
     assert out.startswith('不需要提示词') and '16:9' in out and '15 秒' in out and '2 张参考图' in out
     assert r.check_reply(out, '16:9', 15) == out
     assert r.direct_video_reply('default', None, 0).endswith('生成视频。')
+
+
+@pytest.mark.parametrize('category,skill', [('other', True), ('model_unavailable', True), ('content', False)])
+def test_ai_first_stop_on_plain_assistant_pauses_the_account(tmp_path, monkeypatch, category, skill):
+    # 2026-12-05 acc156：网页端没开视频创作，普通助手说调不了、让去视频生成入口；AI 判结束时
+    # 不能结束客户任务，要按「未进入视频创作」暂停这个号、换号重试
+    from generation_errors import UpstreamReplyError, VideoSkillUnavailableError
+    text = '很抱歉，我没办法直接调用 Seedance 2.0 执行视频生成任务。你可以复制原始提示词，前往视频生成入口提交。'
+    calls = stub_ai(monkeypatch, decision('stop', category, text, reply=''))
+    monkeypatch.setitem(r.SETTINGS, 'priority', 'ai')
+    dp = _FakeDP([(0, text, [], PLAIN)])
+    with pytest.raises(VideoSkillUnavailableError if skill else UpstreamReplyError) as err:
+        bounded_gen(monkeypatch, tmp_path, dp)
+    assert isinstance(err.value, VideoSkillUnavailableError) is skill
+    assert len(calls) == 1 and not dp.replies and not dp.downloaded
