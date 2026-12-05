@@ -897,7 +897,7 @@ def generate_doubao_video(
                             decision = None           # 付费确认不发 AI 写的文字，按服务设置由程序处理
                         if decision and decision["action"] != "wait":
                             _emit_note_text(on_poll, f"豆包 AI 判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
-                            if (plain_chat_reply(m) and decision["action"] == "stop"
+                            if (dola_responder.plain_switch() and plain_chat_reply(m) and decision["action"] == "stop"
                                     and decision["category"] not in ("content", "missing_input")):
                                 # 普通助手说「调不了视频生成 / 去视频生成入口」：是这个号的网页端没开视频创作
                                 # （2026-12-05 acc156 只有手机 App 能生成），暂停这个号、换号重试，不结束客户任务

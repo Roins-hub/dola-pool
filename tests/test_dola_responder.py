@@ -227,3 +227,18 @@ def test_ai_wait_on_an_ordinary_question_keeps_waiting(monkeypatch):
     monkeypatch.setattr(r, 'enabled', lambda: True)
     err = _stall_run([_poll(UNKNOWN_Q)] * 10, ratio='16:9')
     assert err.category == '网络失败'   # only the scripted end stops it
+
+
+def test_plain_switch_saves_through_the_settings_endpoint(tmp_path, monkeypatch):
+    import server
+    from store import TaskStore
+    monkeypatch.setattr(server, 'store', TaskStore(str(tmp_path / 'tasks.db')))
+    monkeypatch.setattr(server, '_admin_auth', lambda key: None)
+    try:
+        assert _run(server.admin_responder_settings(None))['plain_switch'] is True
+        saved = _run(server.admin_responder_settings_save(server.ResponderPatch(plain_switch=False), None))
+        assert saved['plain_switch'] is False and r.plain_switch() is False
+        r.apply_settings({})
+        assert server._load_responder()['plain_switch'] is False                    # 重启后从库里读回
+    finally:
+        r.apply_settings({})

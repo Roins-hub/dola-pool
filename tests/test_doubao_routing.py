@@ -459,3 +459,22 @@ def test_ai_first_stop_on_plain_assistant_pauses_the_account(tmp_path, monkeypat
         bounded_gen(monkeypatch, tmp_path, dp)
     assert isinstance(err.value, VideoSkillUnavailableError) is skill
     assert len(calls) == 1 and not dp.replies and not dp.downloaded
+
+
+def test_plain_assistant_switch_can_be_turned_off(tmp_path, monkeypatch):
+    # 面板关掉「豆包无法进入视频创作时换号」：AI 判结束就按 AI 判断结束任务，不暂停账号
+    from generation_errors import UpstreamReplyError, VideoSkillUnavailableError
+    text = '很抱歉，我没办法直接调用 Seedance 2.0 执行视频生成任务。你可以复制原始提示词，前往视频生成入口提交。'
+    stub_ai(monkeypatch, decision('stop', 'other', text, reply=''))
+    monkeypatch.setitem(r.SETTINGS, 'priority', 'ai')
+    monkeypatch.setitem(r.SETTINGS, 'plain_switch', False)
+    dp = _FakeDP([(0, text, [], PLAIN)])
+    with pytest.raises(UpstreamReplyError) as err:
+        bounded_gen(monkeypatch, tmp_path, dp)
+    assert not isinstance(err.value, VideoSkillUnavailableError)
+
+
+def test_plain_switch_setting_defaults_on_and_saves():
+    assert r.normalize({})['plain_switch'] is True
+    assert r.normalize({'plain_switch': False})['plain_switch'] is False
+    assert r.normalize({'plain_switch': None})['plain_switch'] is True

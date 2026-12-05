@@ -21,7 +21,10 @@ DECISION_CATEGORIES = {
 # priority：未知回复先走规则（rules，默认）还是先请 AI 判断（ai）。只影响豆包的文字判断，
 # 生成标记、失败卡片、授权卡、付费确认等结构化信号始终由程序处理。
 PRIORITIES = ("rules", "ai")
-DEFAULTS = {"enabled": False, "base_url": "", "api_key": "", "model": "", "priority": "rules"}
+# plain_switch：AI 优先时，豆包普通助手说「调不了视频生成 / 去视频生成入口」而 AI 判结束，
+# 开着（默认）就暂停这个号、换号重试；关着就按 AI 判断结束任务。
+DEFAULTS = {"enabled": False, "base_url": "", "api_key": "", "model": "", "priority": "rules",
+            "plain_switch": True}
 SETTINGS: dict = dict(DEFAULTS)
 
 _RATIO = re.compile(r'(?<![\d.])(\d{1,2})\s*[:：比]\s*(\d{1,2})(?![\d.])')
@@ -170,6 +173,10 @@ def ai_first() -> bool:
     return enabled() and SETTINGS.get("priority") == "ai"
 
 
+def plain_switch() -> bool:
+    return bool(SETTINGS.get("plain_switch", True))
+
+
 def public_settings() -> dict:
     s = dict(SETTINGS)
     key = s.pop("api_key", "") or ""
@@ -185,6 +192,7 @@ def normalize(saved: dict | None) -> dict:
         if saved and k in saved and saved[k] is not None:
             s[k] = saved[k]
     s["enabled"] = bool(s.get("enabled"))
+    s["plain_switch"] = bool(s.get("plain_switch"))
     for k in ("base_url", "api_key", "model"):
         s[k] = str(s.get(k) or "").strip()
     s["base_url"] = s["base_url"].rstrip("/")
