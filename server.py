@@ -27,6 +27,8 @@ from typing import Any, Literal
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.exception_handlers import http_exception_handler
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
 from compress import GzipTextMiddleware
 from pydantic import BaseModel, Field
@@ -45,6 +47,8 @@ import upscale
 import dola_responder
 import work_reply
 import runtime_settings
+import object_storage
+import threading
 import video_link
 from prompt_context import dispatch_prompt, reference_supplement
 from add_account import add_account_flow
@@ -1578,6 +1582,7 @@ async def resume_incomplete_tasks():
     for row in watching:
         asyncio.create_task(_recover_loop(row["id"]))
     asyncio.create_task(_auto_upscale_loop())
+    asyncio.create_task(_storage_loop())
     upscaling = store.upscale_unfinished()
     if upscaling:
         print(f"[startup] 接着查 {len(upscaling)} 个超分任务", flush=True)
@@ -1749,6 +1754,7 @@ def _maintenance() -> None:
                     files += 1
             except OSError:
                 continue
+    _remove_stored(removed)
     if removed:
         store.vacuum()
     stats = store.storage_stats()
@@ -2113,6 +2119,9 @@ async def video_short_link(name: str, request: Request, relay: bool = False):
     if hd:
         return _upscaled_video(hd["id"], hd["target"])
     row = store.get(task_id)
+    if row and row.get("status") == "completed" and row.get("storage_url"):
+        return RedirectResponse(row["storage_url"], status_code=302,
+                                headers={"Cache-Control": "public, max-age=3600"})
     if not row or row.get("status") != "completed" or not row.get("video_link"):
         raise HTTPException(404, "video not found")
     link = await video_link.current_link(row, store)
@@ -2231,7 +2240,7 @@ def _client_video(row: dict) -> tuple[str, str | None, str | None]:
     请求了 1080p 等并自动超分的任务：库里出片后就是 completed（看门狗、重启恢复都按原逻辑走），
     但对客户在超分完成前仍显示 processing；超分成功交高清地址，失败交原片。
     """
-    status, url, hd = row["status"], row.get("video_url"), _upscale_public_url(row)
+    status, url, hd = row["status"], row.get("storage_url") or row.get("video_url"), _upscale_public_url(row)
     if row.get("upscale_auto") and status == "completed":
         state = row.get("upscale_status")
         if state in (None, "", "queued", "processing"):
@@ -2273,7 +2282,9 @@ def _upscaled_video(task_id: str, target: str):
 
 
 async def _upscale_source(row: dict) -> str:
-    """交给超分服务的原片地址：直链交付用现签的上游 H.264 原片，下载交付用本服务的 /videos/ 地址。"""
+    """交给超分服务的原片地址：转存过的用桶地址，直链交付用现签的上游 H.264 原片，下载交付用 /videos/ 地址。"""
+    if row.get("storage_url"):
+        return row["storage_url"]
     if row.get("video_link"):
         link = await video_link.current_link(row, store)
         if link:
@@ -2396,6 +2407,198 @@ async def admin_upscale_settings_save(body: UpscaleSettingsPatch, x_admin_key: s
     except upscale.UpscaleError as exc:
         raise HTTPException(422, str(exc)) from exc
     return upscale.public_settings(saved)
+
+
+# ---------------------------------------------------------------- 云存储桶（object_storage）
+STORING: set[str] = set()
+STORAGE_SEM = asyncio.Semaphore(2)
+
+
+def _remove_stored(rows: list[dict]) -> None:
+    """删任务时顺带删桶里的文件（设置里可关）。后台线程里做，不拖慢删除和清理。"""
+    keys = [row["storage_key"] for row in rows if row.get("storage_key")]
+    if not keys:
+        return
+    settings = object_storage.load_settings(store)
+    if not settings.get("delete_remote") or not object_storage.ready(settings):
+        return
+
+    def run():
+        for key in keys:
+            try:
+                object_storage.delete_object(settings, key)
+            except object_storage.StorageError as exc:
+                print(f"[storage] 删除桶里的 {key} 失败：{exc}", flush=True)
+
+    _in_background(run)
+
+
+def _in_background(fn) -> None:
+    threading.Thread(target=fn, daemon=True).start()
+
+
+async def _fetch_original(row: dict, link: str, dest: Path) -> None:
+    """直链交付的原片下载到临时文件：先直连 CDN，失败再走账号代理（与 /v/?relay=1 同一条路）。"""
+    timeout = aiohttp.ClientTimeout(total=900, connect=20, sock_read=120)
+    routes: list[tuple[str, str | None]] = [("直连", None)]
+    try:
+        routes.append(("账号代理", http_proxy(row.get("account") or "")))
+    except Exception:  # noqa: BLE001 - 没有代理就只试直连
+        pass
+    errors = []
+    for label, proxy in routes:
+        try:
+            async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
+                async with session.get(link, proxy=proxy, allow_redirects=True) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError(f"HTTP {resp.status}")
+                    with open(dest, "wb") as fh:
+                        async for chunk in resp.content.iter_chunked(1024 * 1024):
+                            fh.write(chunk)
+            return
+        except Exception as exc:  # noqa: BLE001 - 换下一条路；代理报错只记类型，免得带出代理密码
+            errors.append(f"{label}：{exc if proxy is None else type(exc).__name__}"[:160])
+    raise object_storage.StorageError("取原片失败（" + "；".join(errors) + "）")
+
+
+async def _transfer_to_storage(task_id: str) -> dict:
+    """把一条已完成任务的视频转存到桶：下载交付传服务器上的文件，直链交付先取回原片再传。"""
+    if task_id in STORING:
+        raise object_storage.StorageError("这个视频正在转存")
+    STORING.add(task_id)
+    tmp = None
+    try:
+        async with STORAGE_SEM:
+            row = store.get(task_id)
+            if not row or row.get("status") != "completed" or not row.get("video_url"):
+                raise object_storage.StorageError("任务没有可转存的视频")
+            if row.get("storage_key"):
+                return row
+            settings = object_storage.load_settings(store)
+            problem = object_storage.missing_config(settings)
+            if problem:
+                raise object_storage.StorageError(f"云存储没有配置好：{problem}")
+            local = None
+            if row.get("video_link"):
+                link = await video_link.current_link(row, store)
+                if not link:
+                    raise object_storage.StorageError("上游直链已失效且无法续签，取不到原片")
+                tmp = Path(config.DOWNLOAD_DIR) / f".storage-{task_id}.part"
+                await _fetch_original(row, link, tmp)
+                source, name = tmp, f"{task_id}.mp4"
+            else:
+                name = Path(row["video_url"]).name
+                local = Path(config.DOWNLOAD_DIR) / name
+                if not local.is_file():
+                    raise object_storage.StorageError("服务器上已经没有这个视频文件")
+                source = local
+            key = object_storage.object_key(settings, name, row.get("created_at"))
+            size = await asyncio.to_thread(object_storage.put_file, settings, key, str(source))
+            fields = {"storage_key": key, "storage_url": object_storage.public_url(settings, key),
+                      "storage_error": "", "storage_at": time.time()}
+            if not row.get("video_size"):
+                fields["video_size"] = size
+            store.update(task_id, **fields)
+            if local and settings.get("delete_local"):
+                local.unlink(missing_ok=True)
+            print(f"[storage] {task_id} 已转存到桶（{size / 1048576:.1f} MB）", flush=True)
+            return store.get(task_id)
+    except object_storage.StorageError as exc:
+        store.update(task_id, storage_error=str(exc)[:300], storage_at=time.time())
+        raise
+    except Exception as exc:  # noqa: BLE001 - 磁盘、网络等意外错误也记到任务上
+        message = f"转存失败：{type(exc).__name__}"
+        store.update(task_id, storage_error=message, storage_at=time.time())
+        raise object_storage.StorageError(message) from exc
+    finally:
+        STORING.discard(task_id)
+        if tmp:
+            tmp.unlink(missing_ok=True)
+
+
+async def _storage_loop() -> None:
+    """开启自动转存后：每 10 秒捞一次新完成、还没转存的任务。失败的不自动重试，在视频管理里手动重试。"""
+    while True:
+        await asyncio.sleep(10)
+        try:
+            settings = object_storage.load_settings(store)
+            if not settings.get("enabled") or not object_storage.ready(settings):
+                continue
+            rows = await asyncio.to_thread(store.storage_pending, float(settings.get("enabled_at") or 0))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[storage] 自动转存巡检失败: {exc}", flush=True)
+            continue
+        for row in rows:
+            if row["id"] in STORING:
+                continue
+            try:
+                await _transfer_to_storage(row["id"])
+            except object_storage.StorageError as exc:
+                print(f"[storage] {row['id']} 转存失败：{exc}", flush=True)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _stored_video_fallback(request: Request, exc: StarletteHTTPException):
+    """转存后删了服务器上的文件：之前发出去的 /videos/<文件> 地址跳到桶里，其余 HTTP 错误照常返回。"""
+    name = request.url.path[len("/videos/"):] if request.url.path.startswith("/videos/") else ""
+    if exc.status_code == 404 and name and "/" not in name:
+        row = await asyncio.to_thread(store.stored_by_video_file, name)
+        if row:
+            return RedirectResponse(row["storage_url"], status_code=302,
+                                    headers={"Cache-Control": "public, max-age=3600"})
+    return await http_exception_handler(request, exc)
+
+
+class StoragePatch(BaseModel):
+    enabled: bool | None = None
+    provider: str | None = None
+    endpoint: str | None = Field(None, max_length=300)
+    region: str | None = Field(None, max_length=60)
+    bucket: str | None = Field(None, max_length=120)
+    access_key_id: str | None = Field(None, max_length=200)
+    secret_access_key: str | None = Field(None, max_length=300)
+    public_base: str | None = Field(None, max_length=300)
+    prefix: str | None = Field(None, max_length=120)
+    path_style: bool | None = None
+    delete_remote: bool | None = None
+    delete_local: bool | None = None
+
+
+@app.get("/api/admin/settings/storage")
+async def admin_storage_settings(x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    return object_storage.public_settings(object_storage.load_settings(store))
+
+
+@app.patch("/api/admin/settings/storage")
+async def admin_storage_settings_save(body: StoragePatch, x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    try:
+        saved = object_storage.save_settings(store, body.model_dump(exclude_unset=True))
+    except object_storage.StorageError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return object_storage.public_settings(saved)
+
+
+@app.post("/api/admin/settings/storage/check")
+async def admin_storage_check(x_admin_key: str | None = Header(default=None)):
+    """用已保存的设置试一次：上传小文件 → 公开地址读回 → 删除。"""
+    _admin_auth(x_admin_key)
+    try:
+        return await asyncio.to_thread(object_storage.check, object_storage.load_settings(store))
+    except object_storage.StorageError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/admin/videos/{task_id}/storage")
+async def admin_video_store(task_id: str, x_admin_key: str | None = Header(default=None)):
+    """视频管理里手动转存（老视频补传、失败重试）。"""
+    _admin_auth(x_admin_key)
+    try:
+        row = await _transfer_to_storage(task_id)
+    except object_storage.StorageError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"ok": True, "storage_url": row.get("storage_url")}
 
 
 # ---------------------------------------------------------------- AI 代答（dola_responder 第二层）
@@ -2576,6 +2779,8 @@ async def get_video_content(task_id: str, authorization: str | None = Header(def
         raise HTTPException(409, "video not ready")
     if video_url_hd and video_url == video_url_hd:   # 自动超分的成片
         return _upscaled_video(row["id"], row.get("upscale_target") or "1080p")
+    if row.get("storage_url"):
+        return RedirectResponse(row["storage_url"], status_code=302, headers={"Cache-Control": "public, max-age=3600"})
     if row.get("video_link"):
         link = await video_link.current_link(row, store)
         if link:
@@ -4644,7 +4849,11 @@ async def admin_videos(limit: int | None = None, q: str = "", x_admin_key: str |
         item.pop("video_model", None)
         item.pop("upscale_job", None)
         item["upscale_public_url"] = _upscale_public_url(item)
-        if item.get("video_link"):
+        if item.get("storage_url"):
+            item["file_exists"] = True
+            item["file_size"] = item.get("video_size")
+            item["delivery"] = "bucket"
+        elif item.get("video_link"):
             item["file_exists"] = True
             item["file_size"] = item.get("video_size")
             item["delivery"] = "link"
@@ -4664,6 +4873,8 @@ async def admin_videos(limit: int | None = None, q: str = "", x_admin_key: str |
     return {
         "videos": out,
         "limit": limit,
+        "storage": {k: v for k, v in object_storage.public_settings(object_storage.load_settings(store)).items()
+                    if k in ("enabled", "ready")},
         "total": stats["total"],
         "available": stats["available"],
     }
@@ -4687,6 +4898,7 @@ def _delete_task_files_and_record(row: dict) -> None:
     delete_reference_thumbnails(_task_reference_thumbs(row.get("reference_thumbs")))
     cleanup_local_references(_task_reference_list(row))
     store.delete_task(row["id"])
+    _remove_stored([row])
 
 
 @app.delete("/api/admin/videos/{task_id}")

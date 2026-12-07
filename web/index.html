@@ -861,6 +861,7 @@ input[type=checkbox]:active{transform:scale(.88)}
       <button type="button" data-for="setRt" onclick="jumpSetting('setRt')">运行参数</button>
       <button type="button" data-for="setRp" onclick="jumpSetting('setRp')">AI 代答</button>
       <button type="button" data-for="setUp" onclick="jumpSetting('setUp')">视频超分</button>
+      <button type="button" data-for="setStore" onclick="jumpSetting('setStore')">云存储</button>
       <button type="button" data-for="setPw" onclick="jumpSetting('setPw')">登录密码</button>
       <button type="button" data-for="setStress" onclick="jumpSetting('setStress')">压力测试</button>
     </nav>
@@ -953,6 +954,7 @@ input[type=checkbox]:active{transform:scale(.88)}
         <h1 class="page-title">视频管理（已生成的视频）</h1>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <input type="search" id="search_videos" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px;background:var(--bg);color:var(--text);width:220px" placeholder="搜索提示词 / 账号 / 模型" oninput="setSearch('videos',this.value)">
+          <button class="btn" id="btnStoreVideos" onclick="storeSelectedVideos()" style="display:none" disabled>转存选中</button>
           <button class="btn btn-danger" id="btnDelVideos" onclick="delSelectedVideos()" disabled>删除选中</button>
           <button class="btn" onclick="loadVideos()">刷新</button>
         </div>
@@ -1328,7 +1330,7 @@ async function refreshTab(tab){
 /* ---- 设置页 ---- */
 let settingsStale=true;
 const SETTINGS_CARDS=[['setConc',h=>openConcurrencySettings(h)],['setW15',h=>openWork15Settings(h)],['setRt',h=>loadRuntimeCard(h)],
-  ['setRp',h=>openResponderSettings(h)],['setUp',h=>openUpscaleSettings(h)],['setPw',h=>openPassword(h)],['setStress',h=>stressCard(h)]];
+  ['setRp',h=>openResponderSettings(h)],['setUp',h=>openUpscaleSettings(h)],['setStore',h=>openStorageSettings(h)],['setPw',h=>openPassword(h)],['setStress',h=>stressCard(h)]];
 /** 进入设置页时才重画（自动刷新不会覆盖正在填写的内容） */
 async function loadSettings(force){
   if(!settingsStale&&!force)return;
@@ -2172,6 +2174,140 @@ async function saveUpscaleSettings(){
     refresh();
   }catch(e){if(button.isConnected&&e.message!=='unauthorized')feedback.textContent='保存失败：'+e.message;}
   finally{if(button.isConnected)button.disabled=false;}
+}
+
+/* ---- 云存储：出片转存到使用者自己的 S3 兼容存储桶（Cloudflare R2、火山 TOS、阿里 OSS、腾讯 COS、AWS S3、MinIO） ---- */
+let STORAGE_SETTINGS=null,STORAGE_READY=false;
+const STORAGE_HINTS={
+  r2:'Endpoint 在 R2 桶的「设置 → S3 API」里，区域填 auto。密钥在「管理 R2 API 令牌」里创建，权限选对象读写。公开访问地址：在桶设置里开启 r2.dev 子域名，或绑定自定义域名。R2 下载流量免费。',
+  tos:'Endpoint 要用 S3 专用域名 tos-s3-区域.volces.com（不是 tos-区域.volces.com），区域如 cn-beijing、cn-guangzhou、cn-hongkong。TOS 只支持虚拟主机方式，下面「路径式访问」要关闭。公开访问地址：桶设为公共读后的桶域名，或绑定的自定义域名。',
+  oss:'Endpoint 如 https://oss-cn-hangzhou.aliyuncs.com，区域填 cn-hangzhou（不带 oss-），「路径式访问」要关闭。公开访问地址：桶设为公共读后的桶域名，或绑定的自定义域名。',
+  cos:'Endpoint 如 https://cos.ap-guangzhou.myqcloud.com，区域如 ap-guangzhou；桶名带 APPID（如 media-1250000000），「路径式访问」要关闭。',
+  s3:'Endpoint 如 https://s3.us-east-1.amazonaws.com，区域与桶所在区域一致。公开读取需要桶策略或 CloudFront。',
+  custom:'MinIO 等自建服务：填服务地址，一般开启「路径式访问」。'
+};
+async function openStorageSettings(host){
+  showIn(host,`<h2>云存储</h2><p class="hint">正在读取云存储设置…</p>`);
+  const epoch=viewEpoch(host);
+  try{
+    const c=await api('/api/admin/settings/storage');
+    if(epoch!==viewEpoch(host))return;
+    STORAGE_SETTINGS=c;
+    const opt=(v,label)=>`<option value="${v}" ${v===c.provider?'selected':''}>${esc(label)}</option>`;
+    const ck=(id,on,text)=>`<label class="sw-row"><span class="sw"><input type="checkbox" id="${id}" ${on?'checked':''}><i></i></span>${text}</label>`;
+    showIn(host,`<h2>云存储</h2>
+      <p class="hint">把出片转存到你自己的存储桶，交付桶里的长期地址：不再依赖上游链接续签，也不占服务器硬盘。支持 Cloudflare R2、火山引擎 TOS、阿里云 OSS、腾讯云 COS、AWS S3 和其他 S3 兼容服务。不开启时按原来的方式交付。</p>
+      ${ck('stEnabled',c.enabled,'新出片自动转存')}
+      <p class="hint">开启后新完成的视频自动转存；之前的视频在「视频管理」里勾选后点「转存选中」。转存后客户拿到的地址换成桶地址，原来的 /v/ 短链继续可用、跳到桶里。</p>
+      <label for="stProvider">服务商</label>
+      <select id="stProvider" onchange="storageProviderView(true)">${Object.entries(c.providers||{}).map(([k,v])=>opt(k,v.label)).join('')}</select>
+      <p class="hint" id="stProviderHint"></p>
+      <label for="stEndpoint">Endpoint（S3 接口地址）</label>
+      <input id="stEndpoint" type="url" value="${esc(c.endpoint||'')}" spellcheck="false">
+      <label for="stRegion">区域</label>
+      <input id="stRegion" value="${esc(c.region||'')}" spellcheck="false">
+      <label for="stBucket">桶名</label>
+      <input id="stBucket" value="${esc(c.bucket||'')}" spellcheck="false">
+      <label for="stAk">Access Key ID</label>
+      <input id="stAk" value="${esc(c.access_key_id||'')}" autocomplete="off" spellcheck="false">
+      <label for="stSk">Secret Access Key</label>
+      <input id="stSk" type="password" autocomplete="new-password" placeholder="${c.secret_access_key_set?`已保存 ${esc(c.secret_access_key_hint)}，留空不修改`:''}">
+      <label for="stPublic">公开访问地址</label>
+      <input id="stPublic" type="url" value="${esc(c.public_base||'')}" placeholder="https://media.example.com" spellcheck="false">
+      <p class="hint">交付地址 = 公开访问地址 / 路径前缀 / 年 / 月 / 任务ID.mp4。桶要允许公开读取，或绑定自定义域名、CDN。</p>
+      <label for="stPrefix">路径前缀</label>
+      <input id="stPrefix" value="${esc(c.prefix||'')}" placeholder="dola-pool/" spellcheck="false">
+      ${ck('stPathStyle',c.path_style,'路径式访问（R2、MinIO 开启；TOS、OSS、COS 关闭）')}
+      ${ck('stDelRemote',c.delete_remote,'删除视频或过期清理时，同时删除桶里的文件')}
+      ${ck('stDelLocal',c.delete_local,'转存后删除服务器上的视频文件')}
+      <p class="hint">只对「下载到服务器」的交付方式有效；之前发出去的 /videos/ 地址会自动跳到桶里。直链交付本来就不在服务器上存视频。</p>
+      <p id="stFeedback" class="hint" role="status" aria-live="polite"></p>
+      <div class="row"><button class="btn" id="stCheck" onclick="saveStorageSettings(true)">保存并测试</button><button class="btn btn-p" id="stSave" onclick="saveStorageSettings(false)">保存</button></div>`);
+    storageProviderView(false);
+  }catch(e){
+    if(epoch===viewEpoch(host)&&e.message!=='unauthorized')showIn(host,`<h2>云存储</h2><p role="alert">${esc(e.message)}</p><button class="btn" onclick="openStorageSettings()">重试</button>`);
+  }
+}
+/** 换服务商：显示填写说明；fill=true 时预填 Endpoint / 区域 / 寻址方式（不覆盖已经改过的值） */
+function storageProviderView(fill){
+  const sel=q('#stProvider');if(!sel||!STORAGE_SETTINGS)return;
+  const presets=STORAGE_SETTINGS.providers||{},preset=presets[sel.value]||{};
+  q('#stProviderHint').textContent=STORAGE_HINTS[sel.value]||'';
+  const ep=q('#stEndpoint'),rg=q('#stRegion');
+  ep.placeholder=preset.endpoint||'https://s3.example.com';
+  rg.placeholder=preset.region||'us-east-1';
+  if(!fill)return;
+  const known=Object.values(presets);
+  if(!ep.value.trim()||known.some(x=>x.endpoint===ep.value.trim()))ep.value=preset.endpoint&&!preset.endpoint.includes('<')?preset.endpoint:'';
+  if(!rg.value.trim()||known.some(x=>x.region===rg.value.trim()))rg.value=preset.region||'';
+  q('#stPathStyle').checked=!!preset.path_style;
+}
+async function saveStorageSettings(test){
+  const save=q('#stSave'),check=q('#stCheck'),fb=q('#stFeedback');
+  if(!save||save.disabled)return;
+  const body={enabled:q('#stEnabled').checked,provider:q('#stProvider').value,endpoint:q('#stEndpoint').value.trim(),
+    region:q('#stRegion').value.trim(),bucket:q('#stBucket').value.trim(),access_key_id:q('#stAk').value.trim(),
+    public_base:q('#stPublic').value.trim(),prefix:q('#stPrefix').value.trim(),path_style:q('#stPathStyle').checked,
+    delete_remote:q('#stDelRemote').checked,delete_local:q('#stDelLocal').checked};
+  const sk=q('#stSk').value.trim();
+  if(sk)body.secret_access_key=sk;      // 留空 = 不修改已保存的密钥
+  save.disabled=check.disabled=true;fb.textContent='正在保存…';
+  let saved=false;
+  try{
+    const c=await api('/api/admin/settings/storage',{method:'PATCH',body});
+    STORAGE_SETTINGS=c;saved=true;
+    if(!save.isConnected)return;
+    q('#stSk').value='';
+    if(c.secret_access_key_set)q('#stSk').placeholder=`已保存 ${c.secret_access_key_hint}，留空不修改`;
+    if(!test){
+      fb.textContent=c.enabled?'已保存，新出片会自动转存到桶里。'
+        :c.ready?'已保存。自动转存没有开启，可以在视频管理里手动转存。':'已保存，配置还没填全，暂时不能转存。';
+      return;
+    }
+    fb.textContent='已保存，正在测试：上传一个小文件，再用公开访问地址读回来…';
+    const r=await api('/api/admin/settings/storage/check',{method:'POST'});
+    if(!save.isConnected)return;
+    fb.textContent=r.public_read
+      ?'测试通过：上传成功，公开访问地址可以读取'+(r.delete?'，测试文件已删除。':`；测试文件没删掉（${r.delete_error||''}）。`)
+      :`上传成功，但公开访问地址读不到（${r.public_error||''}）。请检查「公开访问地址」和桶的公开读取设置。`;
+  }catch(e){
+    if(save.isConnected&&e.message!=='unauthorized')fb.textContent=(saved?'测试失败：':'保存失败：')+e.message;
+  }finally{if(save.isConnected)save.disabled=check.disabled=false;}
+}
+/** 视频管理里的转存状态：已转存 / 失败重试 / 手动转存 */
+function storageCell(v){
+  if(v.storage_url||!v.video_url||v.file_exists===false)return '';
+  if(v.storage_error)
+    return '<div class="upscale-cell"><span class="tiny err">转存失败：'+noTr(v.storage_error)+'</span>'
+      +(STORAGE_READY?'<button class="btn" onclick="storeVideo(\''+v.id+'\',this)">重试转存</button>':'')+'</div>';
+  return STORAGE_READY?'<div class="upscale-cell"><button class="btn" onclick="storeVideo(\''+v.id+'\',this)">转存到桶</button></div>':'';
+}
+async function storeVideo(id,btn){
+  if(btn){btn.disabled=true;btn.textContent='转存中…';}
+  try{await api('/api/admin/videos/'+id+'/storage',{method:'POST'});}
+  catch(e){if(e.message!=='unauthorized')alert(dialogText`转存失败：${e.message}`);}
+  loadVideos();
+}
+async function storeSelectedVideos(){
+  const b=q('#btnStoreVideos'),ids=[...selVideos];
+  if(!ids.length||b.disabled)return;
+  b.disabled=true;
+  let ok=0;const failed=[];
+  for(const [i,id] of ids.entries()){
+    b.textContent=`转存中 ${i+1}/${ids.length}…`;
+    try{await api('/api/admin/videos/'+id+'/storage',{method:'POST'});ok++;}
+    catch(e){if(e.message==='unauthorized')return;failed.push(e.message);}
+  }
+  b.textContent='转存选中';
+  await loadVideos();
+  alert(failed.length?dialogText`已转存 ${ok} 个，失败 ${failed.length} 个：${failed[0]}`:dialogText`已转存 ${ok} 个视频。`);
+}
+function videoSelButtons(){
+  const b=q('#btnDelVideos');b.disabled=selVideos.size===0;
+  b.textContent=selVideos.size?`删除选中（${selVideos.size}）`:'删除选中';
+  const s=q('#btnStoreVideos');
+  if(s){s.style.display=STORAGE_READY?'':'none';
+    if(!s.textContent.startsWith('转存中')){s.disabled=selVideos.size===0;s.textContent=selVideos.size?`转存选中（${selVideos.size}）`:'转存选中';}}
 }
 
 /** 任务 / 视频行里的超分状态与按钮（只对已完成、视频还在的任务显示） */
@@ -4456,17 +4592,20 @@ async function loadVideos(){
   q('#videoStat').textContent=`视频总数：${total}（正常 ${avail} / 已删除 ${total-avail}）`
     +(SEARCH.videos?` · 搜索结果 ${shown} 个，最多显示 ${r.limit} 个`:(total>shown?` · 列表显示最近 ${shown} 个（可在「设置 → 运行参数」调整）`:''));
   allVideoIds=(r.videos||[]).map(v=>v.id);
+  STORAGE_READY=!!(r.storage&&r.storage.ready);
   const rows=(r.videos||[]).map(v=>{
     const size=fmtSize(v.video_size||v.file_size);
     const dur=fmtDur(v.video_duration||v.duration);
     const dim=((v.video_width&&v.video_height)?v.video_width+'×'+v.video_height
       :(v.ratio&&v.ratio!=='default'?v.ratio:'-'))+upscaleDimLine(v);
     const state=v.video_url
-      ?(v.file_exists===false?'<span class="badge b-orange">文件缺失</span>':'<span class="badge b-green">正常</span>')
+      ?(v.storage_url?'<span class="badge b-green" title="已转存到云存储桶">已转存</span>'
+        :v.file_exists===false?'<span class="badge b-orange">文件缺失</span>':'<span class="badge b-green">正常</span>')
       :'<span class="badge b-gray">文件已删</span>';
+    const link=v.storage_url||v.video_url;
     const ops='<div class="video-wrap">'
-      +(v.video_url?'<button class="btn" style="margin-right:6px" onclick="playVideo(&quot;'+esc(v.video_url)+'&quot;)">预览</button><button class="btn" style="margin-right:6px" onclick="copyLink(&quot;'+esc(v.video_url)+'&quot;)">复制链接</button>':'')
-      +'<button class="btn btn-danger" onclick="delVideo(\''+v.id+'\')">删除</button></div>'+upscaleCell({...v,status:'completed'});
+      +(link?'<button class="btn" style="margin-right:6px" onclick="playVideo(&quot;'+esc(link)+'&quot;)">预览</button><button class="btn" style="margin-right:6px" onclick="copyLink(&quot;'+esc(link)+'&quot;)">复制链接</button>':'')
+      +'<button class="btn btn-danger" onclick="delVideo(\''+v.id+'\')">删除</button></div>'+upscaleCell({...v,status:'completed'})+storageCell(v);
     return [
       `<input type="checkbox" ${selVideos.has(v.id)?'checked':''} onchange="toggleVideoSel('${v.id}',this.checked)">`,
       fmt(v.created_at),
@@ -4483,8 +4622,7 @@ async function loadVideos(){
   q('#videosTable').innerHTML=table(
     ['<input type="checkbox" id="selAllV" onchange="toggleAllVideos(this.checked)" title="全选/取消全选">',
      '生成时间','时长','尺寸','大小','账号','模型','状态','提示词','操作'],rows);
-  const b=q('#btnDelVideos');b.disabled=selVideos.size===0;
-  b.textContent=selVideos.size?`删除选中（${selVideos.size}）`:'删除选中';
+  videoSelButtons();
   const selAll=q('#selAllV');
   if(selAll){
     selAll.checked=selVideos.size>0&&selVideos.size===allVideoIds.length;
@@ -4493,8 +4631,7 @@ async function loadVideos(){
 }
 function toggleVideoSel(id,on){
   if(on)selVideos.add(id);else selVideos.delete(id);
-  const b=q('#btnDelVideos');b.disabled=selVideos.size===0;
-  b.textContent=selVideos.size?`删除选中（${selVideos.size}）`:'删除选中';
+  videoSelButtons();
   const selAll=q('#selAllV');
   if(selAll){
     selAll.checked=selVideos.size>0&&selVideos.size===allVideoIds.length;

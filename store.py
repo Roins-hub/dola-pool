@@ -130,6 +130,11 @@ class TaskStore:
                 # 客户请求的分辨率（720p / 1080p / 2k / 4k）；upscale_auto=1 表示出片后自动超分到它
                 ("requested_resolution", "TEXT"),
                 ("upscale_auto", "INTEGER DEFAULT 0"),
+                # 云存储桶转存（object_storage）：对象路径、交付地址、失败原因、最后一次转存时间
+                ("storage_key", "TEXT"),
+                ("storage_url", "TEXT"),
+                ("storage_error", "TEXT"),
+                ("storage_at", "REAL"),
             ):
                 try:
                     self._conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} {definition}")
@@ -702,6 +707,25 @@ class TaskStore:
                     "SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)
                 ).fetchall()
         return [dict(r) for r in rows]
+
+    def storage_pending(self, since: float, limit: int = 5) -> list:
+        """开启自动转存之后完成、还没转存也没失败过的任务（失败的在视频管理里手动重试）。"""
+        with _LOCK:
+            rows = self._conn.execute(
+                "SELECT * FROM tasks WHERE status='completed' AND COALESCE(video_url, '') != '' "
+                "AND COALESCE(storage_key, '') = '' AND COALESCE(storage_error, '') = '' "
+                "AND COALESCE(finished_at, updated_at, created_at) >= ? ORDER BY created_at LIMIT ?",
+                (float(since or 0), int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def stored_by_video_file(self, name: str):
+        """/videos/<文件> 找不到时：这个文件是不是已转存到桶（转存后删了本地文件）。"""
+        like = "%/" + name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        with _LOCK:
+            row = self._conn.execute(
+                "SELECT * FROM tasks WHERE video_url LIKE ? ESCAPE '\\' AND COALESCE(storage_url, '') != '' "
+                "LIMIT 1", (like,)).fetchone()
+        return dict(row) if row else None
 
     def video_stats(self) -> dict:
         """视频管理统计：全部已完成记录数、仍保留视频文件的记录数。"""

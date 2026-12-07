@@ -213,6 +213,7 @@ curl -X POST https://your-domain/v1/images/edits -H "Authorization: Bearer sk-yo
 - **dola 追问**：dola 不直接生成而是反问时（用哪个比例、要不要开始、已经生成过了……），程序先按任务参数自动回复两次。仍在问时，交给可选的 AI 代答（面板「设置 → AI 代答」）。都不行才结束任务，这时尚未生成，不扣点。
 - **参考图上传**：浏览器路径上传参考图时，字节图片服务器直连，其余流量走账号自己的代理。
 - **全局并发**：面板「设置 → 全局并发」，`0` 为不限。每个号同时只处理一个任务。
+- **云存储桶（可选）**：面板「设置 → 云存储」填写自己的 S3 兼容存储桶（Cloudflare R2、火山引擎 TOS、阿里云 OSS、腾讯云 COS、AWS S3、MinIO 等）的 Endpoint、桶名、Access Key 和公开访问地址，点「保存并测试」确认能上传和公开读取。开启「新出片自动转存」后，出片转存到桶里，客户拿到桶里的长期地址：直链交付不再依赖上游链接续签，下载交付可以选择转存后删掉服务器上的文件（之前发出的 `/videos/` 地址自动跳到桶）。旧视频在「视频管理」里勾选后「转存选中」。默认关闭，不填不影响原有交付。
 
 ## 常用配置
 
@@ -285,6 +286,7 @@ DOLA_MIN_SUBMIT_INTERVAL_SECONDS=15
 | `browser.py` / `video_worker_ui.py` | 浏览器自动化出片路径 |
 | `upstream_reply.py` / `dola_responder.py` | dola 追问的自动回复与 AI 代答 |
 | `upscale.py` | 视频超分 |
+| `object_storage.py` | 云存储桶转存（S3 兼容，V4 签名） |
 | `web/` | 管理面板前端 |
 | `deploy/` | 一键安装、一键更新脚本 |
 | `Dockerfile` / `docker-compose.yml` / `docker/` | Docker 镜像与编排 |
