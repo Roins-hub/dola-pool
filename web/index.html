@@ -173,19 +173,26 @@ a:hover{text-decoration:underline;text-underline-offset:3px}
 .set-index button:hover{background:var(--hover);color:var(--text)}
 .set-index button[aria-current="true"]{background:var(--hover);color:var(--text);font-weight:600}
 #settingsBody{display:flex;flex-direction:column;gap:28px;min-width:0}
-.set-card{background:var(--surface);border:1px solid var(--border);border-radius:14px;overflow:hidden;
-  box-shadow:0 1px 2px rgba(19,20,22,.04),0 4px 14px rgba(19,20,22,.03);scroll-margin-top:calc(var(--top) + 16px)}
-.set-card>.hint{padding:20px 26px}
-.set-head{padding:22px 26px 18px;border-bottom:1px solid var(--rule)}
+.set-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;scroll-margin-top:calc(var(--top) + 16px)}
+.set-card>.hint{padding:20px 28px}
+.set-head{padding:24px 28px 18px;border-bottom:1px solid var(--rule)}
 .set-head h2{margin:0 0 6px}
 .set-head .hint{margin:0}
-.set-body{padding:8px 26px 24px}
+.set-body{padding:6px 28px 22px}
+.set-body .hint{margin-top:8px}
+.set-body input+p,.set-body .combo-row+p{margin-top:8px}
+.set-body [role=status]:empty{display:none}
 .set-body>label:first-child,.set-body>.sw-row:first-child{margin-top:16px}
-.set-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:10px;padding:14px 26px;
-  background:var(--raised);border-top:1px solid var(--rule)}
+.set-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:10px;padding:14px 28px;
+  border-top:1px solid var(--rule)}
 .set-foot .row{margin:0!important}
 .set-card h2{font-size:16.5px;line-height:24px;font-weight:600}
-.set-card label{display:block;font-size:13px;font-weight:500;color:var(--text);margin:14px 0 6px}
+.set-card label{display:block;font-size:13px;font-weight:500;color:var(--text);margin:18px 0 8px}
+.set-card input[type=number]{max-width:220px;-moz-appearance:textfield}
+.set-card input[type=number]::-webkit-inner-spin-button,.set-card input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.stat-row{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 4px}
+.stat-row span{display:inline-flex;align-items:baseline;gap:8px;padding:6px 12px;border-radius:8px;background:var(--raised);font-size:12.5px;color:var(--muted)}
+.stat-row strong{font-size:14px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
 .set-card .sw-row{display:flex;align-items:center;gap:10px;margin:14px 0 0;font-size:13.5px;font-weight:500;color:var(--text)}
 .set-card .dlg-sec .sw-row:first-child{margin-top:0}
 .set-card input:not([type=checkbox]):not([type=radio]){width:100%;padding:0 12px;font-size:14px;height:36px}
@@ -1508,7 +1515,7 @@ async function openConcurrencySettings(host){
     if(epoch!==viewEpoch(host))return;
     showIn(host,`<h2>全局并发</h2>
       <p class="hint">所有客户共用的生成任务上限，包含准备、生成和下载阶段。每个账号仍同时只处理一个任务。</p>
-      <p class="hint">当前上限：<strong id="concurrencyCurrent" translate="no">${data.max_concurrency===0?'∞':data.max_concurrency}</strong> · 占用名额：<strong id="concurrencyActive" translate="no">${data.active}</strong> · 等待名额：<strong id="concurrencyWaiting" translate="no">${data.waiting}</strong></p>
+      <div class="stat-row"><span>当前上限<strong id="concurrencyCurrent" translate="no">${data.max_concurrency===0?'∞':data.max_concurrency}</strong></span><span>占用名额<strong id="concurrencyActive" translate="no">${data.active}</strong></span><span>等待名额<strong id="concurrencyWaiting" translate="no">${data.waiting}</strong></span></div>
       <label for="globalConcurrency">同时处理上限（0 = 不限）</label>
       <input id="globalConcurrency" type="number" min="0" max="1000" step="1" required value="${data.max_concurrency}" aria-describedby="concurrencyHint">
       <p class="hint" id="concurrencyHint">保存后立即生效，重启后保留。调低上限不会中断正在运行的任务；API Key 限制、账号占用和出口隔离仍然有效。浏览器模式建议先从 2 开始观察资源占用。</p>
