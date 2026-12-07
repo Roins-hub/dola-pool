@@ -279,8 +279,10 @@ def test_unreadable_second_check_never_switches_accounts(monkeypatch):
         _run(item.send(PROMPT))
 
 
+
+# ---- 2026-12-07 acc141：选择题卡片读不到、过期后输入框没回来 ----
+
 def test_reply_skips_a_hidden_ask_box_and_types_into_the_composer(monkeypatch):
-    """2026-12-07 acc141：旧卡片输入框藏着时点击会 8 秒超时，回复没发出。"""
     page = Page([video()])
     _, item = session(monkeypatch, page)
     hidden = Target(1, page, "ask")
@@ -294,32 +296,142 @@ def test_reply_skips_a_hidden_ask_box_and_types_into_the_composer(monkeypatch):
     assert page.typed == ["确认"] and page.clicked == ["composer"]
 
 
-def test_reply_focuses_the_composer_when_an_overlay_blocks_clicks(monkeypatch):
+def reopening_page(boxes_after_reload):
     page = Page([video()])
+    page.reloads = []
+
+    async def goto(url, **kwargs):
+        page.reloads.append(url)
+    page.goto = goto
+    page.locator = lambda selector: Target(boxes_after_reload if page.reloads else 0, page, "composer")
+    return page
+
+
+def test_reply_reopens_the_conversation_when_the_composer_never_comes_back(monkeypatch):
+    page = reopening_page(1)
     _, item = session(monkeypatch, page)
-    focused = []
-    composer = Target(1, page, "composer")
-
-    async def blocked(**kwargs):
-        raise TimeoutError("Locator.click: Timeout 8000ms exceeded.")
-
-    async def focus(**kwargs):
-        focused.append(True)
-    composer.click, composer.focus = blocked, focus
-    page.locator = lambda selector: composer
-    _run(item.type_reply("确认"))
-    assert focused and page.typed == ["确认"]
+    item.conversation_id = "38418674111738641"
+    _run(item.type_reply("确认生成"))
+    assert page.reloads == ["https://www.dola.com/chat/38418674111738641"]
+    assert page.typed == ["确认生成"] and page.clicked == ["composer"]
 
 
-def test_reply_still_fails_when_nothing_can_take_the_text(monkeypatch):
-    page = Page([video()])
+def test_reply_that_cannot_be_typed_is_reported_as_not_sent(monkeypatch):
+    page = reopening_page(0)
+    agent, item = session(monkeypatch, page)
+    item.conversation_id = "123"
+    with pytest.raises(agent.UpstreamReplyError) as caught:
+        _run(item.type_reply("确认生成"))
+    assert caught.value.category == "上游在等待回复" and caught.value.generation_started is False
+    assert "回复没有发出去" in str(caught.value) and page.typed == [] and len(page.reloads) == 1
+
+
+def test_card_on_the_page_is_answered_while_the_chain_has_no_message_yet(monkeypatch):
+    """卡片挂着时会话接口还没返回这条消息：按页面上卡片自己的输入框作答，不能干等到它过期。"""
+    page = Page([{"messages": []}] * 3 + [video()])
     _, item = session(monkeypatch, page)
-    composer = Target(1, page, "composer")
+    card = Target(1, page, "card")
 
-    async def blocked(**kwargs):
-        raise TimeoutError("Locator.click: Timeout 8000ms exceeded.")
-    composer.click = composer.focus = blocked
-    page.locator = lambda selector: composer
-    with pytest.raises(TimeoutError):
-        _run(item.type_reply("确认"))
+    async def visible():
+        return not page.typed
+    card.is_visible = visible
+    page.get_by_placeholder = lambda pattern: card
+    wait(item)
+    assert page.typed == ["确认，按推荐方案直接生成"] and page.clicked[0] == "card"
+
+
+def test_no_card_on_the_page_means_no_answer(monkeypatch):
+    page = Page([{"messages": []}] * 3 + [video()])
+    _, item = session(monkeypatch, page)
+    wait(item)
     assert page.typed == []
+
+
+def test_readonly_check_stops_watching_a_conversation_that_waits_for_confirmation(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    import test_work_session as base
+    agent = base.load_agent(monkeypatch)
+    waiting = bot("等待确认期间不启动生成。当前待确认：模型 seedance_2.0_fast / 15 秒 / 4:3。你回复「确认生成」即可开始。")
+
+    @asynccontextmanager
+    async def browser(account, on_poll=None, **kwargs):
+        async def query():
+            return "q"
+
+        async def read(query, conv):
+            return waiting
+        session_ = SimpleNamespace(chain_query=query, read_chain=read, find_videos=agent.video_models,
+                                   check_references=lambda *a, **k: None, thread_messages=lambda: [])
+        session_.reply_failure = lambda text, ran_tools: None
+        yield session_
+
+    monkeypatch.setattr(agent, "_work_browser", browser)
+    result = _run(agent.fetch_work_conversation_video("acc141", "38418674111738641"))
+    assert result["status"] == "failed" and result["final"] is True
+    assert "回复没有发出去" in result["detail"]
+
+
+# ---- 2026-12-07 acc147：选完技能后输入框重新挂载，技能标签掉成普通文字 ----
+
+class RemountPage(Page):
+    """技能标签（chip）和正文分开记；drops 次输入后页面重挂载，标签变成开头的普通文字。"""
+    url = "https://www.dola.com/chat"
+
+    def __init__(self, drops=1, keep_text=False):
+        super().__init__([])
+        self.chip, self.residue, self.body = True, "", ""
+        self.drops, self.keep_text, self.restores = drops, keep_text, 0
+        self.keyboard = self
+
+    async def insert_text(self, text):
+        self.body += text
+        if self.drops > 0:
+            self.drops -= 1
+            self.chip = False
+            self.residue = "" if self.keep_text else "クリエイティブ動画"
+
+    async def press(self, key):
+        if key == "Backspace":
+            self.residue = self.body = ""
+
+    async def evaluate(self, script, args):
+        if "cloneNode" in script:
+            return self.residue + self.body
+        if "node-mention" in script:
+            return "クリエイティブ動画" if self.chip else ""
+        return ""
+
+
+def remount_session(monkeypatch, **options):
+    page = RemountPage(**options)
+    agent, item = session(monkeypatch, page)
+    item.skill_labels = ["クリエイティブ動画"]
+
+    async def choose():
+        page.restores += 1
+        page.chip = True
+    item.choose_skill = choose
+    return agent, item, page
+
+
+@pytest.mark.parametrize("keep_text", [False, True])
+def test_lost_skill_tag_is_selected_again_before_the_prompt_goes_out(monkeypatch, keep_text):
+    _, item, page = remount_session(monkeypatch, keep_text=keep_text)
+    _run(item.fill_prompt(PROMPT))
+    assert (page.chip, page.residue, page.body, page.restores) == (True, "", PROMPT, 1)
+
+
+def test_skill_tag_that_keeps_falling_off_stops_before_sending(monkeypatch):
+    agent, item, page = remount_session(monkeypatch, drops=9)
+    with pytest.raises(agent.PreSubmissionParametersError, match="尚未发送生成|没有写进输入框"):
+        _run(item.fill_prompt(PROMPT))
+    assert not item.sent
+
+
+def test_other_leftover_text_is_still_refused(monkeypatch):
+    agent, item, page = remount_session(monkeypatch, drops=0)
+    page.body = "上一次的草稿"
+    with pytest.raises(agent.PreSubmissionParametersError, match="非本次任务内容"):
+        _run(item.fill_prompt(PROMPT))
+    assert page.restores == 0

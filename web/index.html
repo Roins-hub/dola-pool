@@ -1725,7 +1725,7 @@ async function openResponderSettings(){
         <p class="hint" id="rpPriorityDesc">${RP_PRIORITY[pri].desc}</p>
         <label class="sw-row"><span class="sw"><input type="checkbox" id="rpPlainSwitch" ${c.plain_switch!==false?'checked':''}><i></i></span>豆包无法进入视频创作时换号</label>
         <p class="hint">处理顺序为「AI 优先」时生效：豆包由普通对话助手回复、说没法直接生成视频（例如让你去「视频生成入口」），AI 判断结束任务时，开启则暂停这个号并换号重试，关闭则按 AI 判断结束任务。内容拒绝和需要补充信息不受影响。</p>
-        <p class="hint dlg-note">两种顺序下，生成标记、失败卡片、授权卡、付费确认和被改动的时长 / 模型都由程序处理。Dola 认不出的追问本来就先问 AI，这个选项目前只影响豆包。</p>
+        <p class="hint dlg-note">两种顺序下，生成标记、失败卡片、付费确认和已经开始生成后的消息都由程序处理，AI 不会同意付费。「AI 优先」时，豆包素材授权卡也先由 AI 判断能否继续（确认按钮仍由程序点击）；时长、比例或模型被改动时，AI 的回复必须写明原请求的参数才会发送。AI 判断换号或结束、程序也认出了原因（工作模式 7 天额度、每日上限、额度不足）时，按程序的原因暂停或换号。</p>
       </div>
       <h3 class="dlg-sub">AI 接口</h3>
       <label for="rpBase">接口地址（兼容 OpenAI）</label>

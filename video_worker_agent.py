@@ -741,19 +741,45 @@ class _WorkSession:
     async def composer_text(self) -> str:
         return await self.page.evaluate(COMPOSER_TEXT_JS, COMPOSER)
 
+    def skill_lost(self, current: str, wanted: str) -> bool:
+        """Dola 的技能标签丢了：掉成了开头的普通文字，或者整个没了只剩本次提示词。
+
+        2026-12-07 acc147：选完技能 1–4 秒后输入框重新挂载，技能标签变成「クリエイティブ動画」
+        几个普通字，提示词接在后面；照发就是一条不带技能的普通消息。
+        """
+        if current == wanted:
+            return True
+        compact = current.lower()
+        names = [*self.skill_labels, "クリエイティブ動画", "クリエイティブビデオ", "创意视频", "Creative video"]
+        return any(name and compact.startswith(name) for name in (re.sub(r"\s+", "", n).lower() for n in names))
+
+    async def reselect_skill(self) -> None:
+        """还没发出：清空输入框、重新选技能，调用方随后重写提示词。"""
+        emit_feedback(self.on_poll, progress="工作模式：页面重绘后技能标签丢了，清空输入框重新选择技能")
+        await self.page.locator(VISIBLE_COMPOSER).first.click(timeout=8000)
+        await self.page.keyboard.press("Control+A")
+        await self.page.keyboard.press("Backspace")
+        await self.page.wait_for_timeout(1500)
+        await self.restore_composer()
+
     async def fill_prompt(self, text: str) -> None:
-        """切模式、选技能后输入框可能重绘，文字写进去要读回来确认。"""
+        """切模式、选技能后输入框可能重绘，文字写进去要读回来确认；Dola 还要确认技能标签还在。"""
         page = self.page
         wanted = re.sub(r"\s+", "", text)
+        dola = self.site != sites.DOUBAO
         for _ in range(3):
             current = re.sub(r"\s+", "", await self.composer_text())
-            if current == wanted:
+            selected = not dola or await self.skill_selected()
+            if current == wanted and selected:
                 return
+            if current and dola and not selected and not (self.submit_clicked or self.sent)                     and self.skill_lost(current, wanted):
+                await self.reselect_skill()
+                continue
             if current:
                 if self.submit_clicked or self.sent:
                     raise TimeoutError(f"{self.account} 工作模式请求可能已提交，保留原会话，不再改写正文")
                 # 豆包选中技能会自动填入示例；通过编辑器事务替换正文并保留技能标签。
-                if (self.site != sites.DOUBAO or not await self.skill_selected()
+                if (dola or not await self.skill_selected()
                         or not await page.evaluate(REPLACE_DRAFT_JS, {"selector": COMPOSER, "text": text})):
                     raise PreSubmissionParametersError(f"{self.account} 工作模式输入框包含非本次任务内容，尚未发送生成")
             else:
@@ -761,9 +787,9 @@ class _WorkSession:
                 await page.keyboard.insert_text(text)
             await page.wait_for_timeout(1500)
             current = re.sub(r"\s+", "", await self.composer_text())
-            if current == wanted:
+            if current == wanted and (not dola or await self.skill_selected()):
                 return
-            if current and self.site != sites.DOUBAO:
+            if current and dola and (await self.skill_selected() or not self.skill_lost(current, wanted)):
                 raise PreSubmissionParametersError(f"{self.account} 工作模式输入框内容与本次任务不一致，尚未发送生成")
             await page.wait_for_timeout(2000)
         raise PreSubmissionParametersError(f"{self.account} 工作模式提示词没有写进输入框")
@@ -1024,23 +1050,18 @@ class _WorkSession:
     async def type_reply(self, reply: str):
         """打字回复。选择题卡片有自己的输入框（「または、自分の回答を入力してください」）时填那里。"""
         page = self.page
-        # 2026-12-07 acc141：点输入框 8 秒超时、回复没打进去。藏起来的旧卡片输入框不用；
-        # 点不中（被浮层挡住）时直接聚焦再输入。
-        box = page.get_by_placeholder(ASK_INPUT_RE)
-        targets = [box.last] if await box.count() and await box.last.is_visible() else []
-        targets.append(page.locator(VISIBLE_COMPOSER).first)
-        error = None
-        for target in targets:
-            try:
-                await target.click(timeout=8000)
-                break
-            except Exception as exc:  # noqa: BLE001 - 换下一个输入框或改用聚焦
-                error = error or exc
-        else:
-            try:
-                await targets[-1].focus(timeout=4000)
-            except Exception:  # noqa: BLE001
-                raise error from None
+        # 2026-12-07 acc141：选择题卡片 120 秒没人答过期后，页面上的普通输入框没有回来，
+        # 点了 8 秒都点不中，回复没发出去，任务却被当成「可能已在生成」盯了 3 小时。
+        # 这里还没在出片：先等输入框出现，不行就重新打开会话页（输入框会重新挂上）再试。
+        if not await self.reply_box():
+            emit_feedback(self.on_poll, progress="工作模式：页面上没有可输入的输入框，重新打开会话页再回复")
+            await page.goto(f"{self.base}/chat/{self.conversation_id}", wait_until="domcontentloaded",
+                            timeout=90000)
+            if not await self.reply_box(seconds=40):
+                raise UpstreamReplyError(
+                    "上游在等待回复",
+                    f"工作模式助手在等回复，但重新打开会话后页面上仍没有可输入的输入框，回复没有发出去：{reply[:200]}",
+                    generation_started=False)
         await page.keyboard.insert_text(reply)
         await page.wait_for_timeout(1000)
         if self.site == sites.DOUBAO:
@@ -1050,6 +1071,35 @@ class _WorkSession:
                 await button.first.click(timeout=4000)
                 return
         await page.keyboard.press("Enter")
+
+    async def reply_box(self, seconds: int = 20) -> bool:
+        """点中一个能输入的框：选择题卡片自己的输入框优先，其次普通输入框。页面重绘时等它出现。"""
+        page = self.page
+        for _ in range(max(1, seconds // 4)):
+            card = page.get_by_placeholder(ASK_INPUT_RE)
+            targets = [card.last] if await card.count() and await card.last.is_visible() else []
+            composer = page.locator(VISIBLE_COMPOSER)
+            if await composer.count():
+                targets.append(composer.first)
+            for target in targets:
+                try:
+                    await target.click(timeout=3000)
+                    return True
+                except Exception as exc:  # noqa: BLE001 - 点不中就换下一个框，或等页面重绘完再试
+                    print(f"[{self.account}] 工作模式回复框点不中：{short_error(exc)}", flush=True)
+            await page.wait_for_timeout(1000 if targets else 4000)
+        return False
+
+    async def live_card(self) -> list[dict] | None:
+        """页面上挂着选择题卡片（卡片自己的输入框可见）却读不到题目时，返回一道空题。
+
+        2026-12-07 acc141：卡片挂着的 120 秒里会话接口一直没返回这条没写完的消息，
+        程序只显示「助手处理中」，卡片过期也没人答。按页面上的卡片输入框兜底。
+        """
+        card = self.page.get_by_placeholder(ASK_INPUT_RE)
+        if await card.count() and await card.last.is_visible():
+            return [{"title": "页面上的选择题（会话里还读不到题目）", "options": []}]
+        return None
 
     async def choice_labels(self, questions: list[dict]) -> list[str]:
         # 不确认付费、换模型、缩短时长或拆段的选项；无匹配方案时交付原拒绝原因。
@@ -1372,6 +1422,8 @@ class _WorkSession:
             # 选择题：以会话内容为准（页面侧栏不一定标「一時停止中」）。已经在出片就不插话。
             # 不看消息是否完成：2026-12-03 acc139 弹卡时整条消息已标完成，卡片被跳过，Dola 等 120 秒没人答就不出片了
             ask = pending_ask(latest) if latest and not making else None
+            if not ask and not making:
+                ask = await self.live_card()
             # 判断用助手的正式回复（顶层文字），思考里复述的约束不算结论
             answer = answer_text(latest) if latest else ""
             # 读技能说明也会留下工具块：助手明说在等确认、没有任何出片痕迹时，回一次「确认」而不是判失败
@@ -1607,6 +1659,14 @@ async def fetch_work_conversation_video(account: str, conversation_id: str, *, o
                    if sites.is_doubao_model(model) else None)
         if not failure and latest and reply_finished(latest):
             failure = session.reply_failure(answer_text(latest), ran_tools=any(generation_started(m) for m in bots))
+        if (not failure and latest and reply_finished(latest) and not any(generation_started(m) for m in bots)
+                and not any(video_creation_records(m) for m in [*bots, *session.thread_messages()])
+                and not work_thread_ids(chain) and waits_for_confirmation(answer_text(latest))):
+            # 2026-12-07 acc141：助手停在「请回复确认生成」，回复没发出去。只读核对不会代答，
+            # 它也不会自己出片，不必再盯 3 小时。
+            failure = UpstreamReplyError(
+                "上游在等待回复", "工作模式助手在等确认，回复没有发出去，不会自己出片：" + answer_text(latest)[-600:],
+                generation_started=False)
         if failure:
             return {"status": "failed", "local_path": "", "final": True,
                     "detail": str(failure), **upstream_error.failure_fields(failure),
