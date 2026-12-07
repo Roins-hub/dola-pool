@@ -1647,7 +1647,7 @@ async function saveWork15Settings(){
 /* 处理顺序：和设置二级菜单一样的浮层列表（挂在 body 下，弹窗盒子带 transform） */
 const RP_PRIORITY={
   rules:{title:'程序规则优先（默认）',desc:'先按已知话术处理，程序认不出的回复再问 AI。'},
-  ai:{title:'AI 优先',desc:'豆包的文字回复先交给 AI 判断；AI 判断「继续等待」或请求失败时，再用程序规则。'},
+  ai:{title:'AI 优先',desc:'豆包、Dola 普通对话和工作模式的文字回复都先交给 AI 判断；AI 判断「继续等待」或请求失败时，再用程序规则。'},
 };
 function priorityListEl(){
   let list=document.getElementById('rpPriorityList');

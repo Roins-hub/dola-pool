@@ -77,6 +77,9 @@ ASK_SUBMIT_RE = re.compile(r"^(送信|提交|确定|確定|確認|确认|Submit|
 ASK_INPUT_RE = re.compile(r"回答を入力|输入.{0,6}回答|輸入.{0,6}回答|your own answer", re.I)
 # 工具跑完、回复写完后这么多轮还没有视频 → 这条会话不会再出片
 SETTLED_POLLS = 6
+# 交给 AI 代答时补充的情况说明：工作模式的助手先读技能、列参数请人确认，这些都还没开始生成
+WORK_SITUATION = ("这是工作模式（Agent）：助手常先读技能说明、查工具，再列出参数请你确认；"
+                  "读技能说明、查工具都不算已经开始生成。参数与原请求一致时，回复确认并要求立即开始生成。")
 # 排队等名额时隔这么久报一次进度：看门狗 10 分钟没进度就把任务判成卡死
 SLOT_NOTE_SECONDS = 30
 # 发出后等会话 id：带参考图时助手起步慢，代理差时更慢
@@ -909,20 +912,62 @@ class _WorkSession:
         query["msToken"] = cookie_value(cookies, "msToken") or query.get("msToken", "")
         return urlencode(query)
 
+    def ai_first_applies(self, question: str) -> bool:
+        """AI 优先时先请 AI 判断；素材授权卡和付费确认仍由程序处理，AI 判过的同一句不再问。"""
+        return (dola_responder.ai_first() and question not in self.responder.seen
+                and not asks_for_consent(question) and not self.paid_prompt(question))
+
+    async def ask_ai(self, question: str, *, first: bool = False) -> dict | None:
+        mismatch = ""
+        if asks_to_confirm(question):
+            from doubao_gen import confirm_mismatch
+            mismatch = confirm_mismatch(question, duration=self.duration, model_display=model_label(self.model),
+                                        ratio=self.ratio)
+        emit_feedback(self.on_poll, progress="工作模式：AI 优先，正在请 AI 判断上游回复" if first
+                      else "工作模式：正在请 AI 判断上游回复")
+        decision = await self.responder.decide(question, mismatch=mismatch, situation=WORK_SITUATION)
+        if not decision:
+            self.ai_note = self.responder.last_error
+            if first:
+                emit_feedback(self.on_poll, progress=f"工作模式：AI 判断失败（{self.ai_note[:80]}），改用程序规则")
+        return decision
+
+    def apply_decision(self, decision: dict, question: str) -> tuple[str | None, str]:
+        emit_feedback(self.on_poll, progress=f"工作模式 AI 判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
+        if decision["action"] == "wait":
+            return None, "AI 等待"
+        if decision["action"] in ("switch_account", "stop"):
+            # 程序也认出了具体原因（工作模式 7 天额度、每日上限等）时用程序的错误：带锁号时间和换号规则
+            known = self.reply_failure(question, ran_tools=False)
+            if known:
+                raise known
+        reply = dola_responder.decision_reply(decision, question)
+        if reply and asks_to_confirm(question):
+            self.confirmed = True
+        return reply, "AI 代答"
+
     async def next_answer(self, question: str) -> tuple[str | None, str]:
-        """确认走规则，未知回复交给 AI 判断；失败时使用有上限的通用回复。"""
+        """AI 优先：先请 AI 判断，AI 判等待或请求失败再走程序规则。
+        程序优先：确认走规则，未知回复交给 AI 判断。都不行时使用有上限的通用回复。"""
+        ai_tried = ai_wait = False
+        if self.ai_first_applies(question):
+            ai_tried = True
+            decision = await self.ask_ai(question, first=True)
+            if decision and decision["action"] != "wait":
+                return self.apply_decision(decision, question)
+            if decision:
+                emit_feedback(self.on_poll, progress=f"工作模式 AI 判断：继续等待，{decision['reason']}；改用程序规则核对")
+            ai_wait = bool(decision)
         self.check_confirmation(question)
         if not self.confirmed and asks_to_confirm(question):
             self.confirmed = True
             return "确认", "确认"
-        if dola_responder.enabled():
-            emit_feedback(self.on_poll, progress="工作模式：正在请 AI 判断上游回复")
-            decision = await self.responder.decide(question)
+        if ai_wait:
+            return None, "AI 等待"
+        if dola_responder.enabled() and not ai_tried:
+            decision = await self.ask_ai(question)
             if decision:
-                emit_feedback(self.on_poll, progress=f"工作模式 AI 判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
-                reply = dola_responder.decision_reply(decision, question)
-                return reply, "AI 等待" if decision["action"] == "wait" else "AI 代答"
-            self.ai_note = self.responder.last_error
+                return self.apply_decision(decision, question)
         if self.nudges < dola_responder.GENERIC_LIMIT:
             reply = dola_responder.generic_reply(self.ratio, self.duration, self.attachments,
                                                  self.nudges, question)
@@ -952,18 +997,23 @@ class _WorkSession:
             "素材授权待确认", f"上游要求确认参考图素材（含人物肖像）已获授权后才开始生成；尚未生成，{why}。"
             f"上游原文：{text[:800]}", generation_started=False, allow_account_retry=False)
 
+    @staticmethod
+    def paid_prompt(text: str) -> bool:
+        from doubao_gen import looks_like_paid_prompt
+        positive = without_negated_payment(text)
+        paid = re.search(r"(?:是否|请|需要|必须|确认|同意|继续|将).{0,16}"
+                         r"(?:付费|支付|购买|充值|升级.{0,8}(?:套餐|会员)|有料)|"
+                         r"(?:confirm|continue|proceed).{0,20}(?:paid|purchase|subscribe)", positive, re.I)
+        return bool(looks_like_paid_prompt(text) or paid)
+
     def check_confirmation(self, text: str):
         if asks_for_consent(text):
             raise UpstreamReplyError(
                 "素材授权待确认",
                 "上游要求确认参考图素材（含人物肖像）已获授权后才开始生成；尚未生成，未能点击确认卡片。"
                 f"上游原文：{text[:800]}", generation_started=False, allow_account_retry=False)
-        from doubao_gen import confirm_mismatch, looks_like_paid_prompt
-        positive = without_negated_payment(text)
-        paid = re.search(r"(?:是否|请|需要|必须|确认|同意|继续|将).{0,16}"
-                         r"(?:付费|支付|购买|充值|升级.{0,8}(?:套餐|会员)|有料)|"
-                         r"(?:confirm|continue|proceed).{0,20}(?:paid|purchase|subscribe)", positive, re.I)
-        if looks_like_paid_prompt(text) or paid:
+        from doubao_gen import confirm_mismatch
+        if self.paid_prompt(text):
             raise UpstreamReplyError("需要付费确认", text[-1200:], generation_started=False, allow_account_retry=False)
         if asks_to_confirm(text):
             mismatch = confirm_mismatch(text, duration=self.duration, model_display=model_label(self.model), ratio=self.ratio)
@@ -1314,16 +1364,22 @@ class _WorkSession:
             awaiting = bool(finished and not making and not self.confirmed and not work_thread_ids(chain)
                             and not any(video_creation_records(m) for m in all_bots)
                             and waits_for_confirmation(answer))
+            # 还没有任何出片痕迹、AI 还没判过这句：程序认不出的回复（AI 优先时所有回复）先交给 AI，
+            # 不直接判失败。2026-12-07 acc139/acc140 的日文确认请求就是这样被判成「生成失败」的。
+            ai_pending = bool(finished and answer and not making and dola_responder.enabled()
+                              and not work_thread_ids(chain) and not any(video_creation_records(m) for m in all_bots)
+                              and answer not in self.responder.seen)
             if finished and not ask and any(tools_ran(m) for m in bots) and not delegated and not awaiting:
                 if latest.get("index_in_conv") in answered and since_answer < ANSWER_WAIT_POLLS:
                     continue
-                if stable >= SETTLED_POLLS:
-                    raise (self.reply_failure(answer[-1500:], ran_tools=True)
-                           or UpstreamReplyError("生成失败", answer[-300:], generation_started=True))
-                continue
-            if finished and not ask and stable >= QUIET_POLLS:
+                if stable < SETTLED_POLLS:
+                    continue
+                known = self.reply_failure(answer[-1500:], ran_tools=True)
+                if not (ai_pending and (dola_responder.ai_first() or not known)):
+                    raise known or UpstreamReplyError("生成失败", answer[-300:], generation_started=True)
+            elif finished and not ask and stable >= QUIET_POLLS:
                 failure = self.reply_failure(answer, ran_tools=False)
-                if failure:
+                if failure and not (ai_pending and dola_responder.ai_first()):
                     raise failure
             if ask and since_answer >= ANSWER_GAP_POLLS and self.ask_rounds < ASK_ROUNDS:
                 emit_feedback(self.on_poll, progress=f"工作模式：助手让选方案（{ask_summary(ask)[:60]}）")

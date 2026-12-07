@@ -579,14 +579,20 @@ def _dialogue_handler(*, dola, session, ctx, headers, conversation_id, account, 
             return seen[key]
         _emit_upstream_note(on_poll, dola, [text])
         category = reply_failure(text)
-        if category == "额度不足":
-            raise CreditError(f"{account} 额度不足：{text[:1000]}")
-        if category == "内容拒绝":
-            raise UpstreamReplyError(category, text[:1000], generation_started=False, allow_account_retry=False)
+        known = (CreditError(f"{account} 额度不足：{text[:1000]}") if category == "额度不足" else
+                 UpstreamReplyError(category, text[:1000], generation_started=False, allow_account_retry=False)
+                 if category == "内容拒绝" else None)
+        # 程序优先：认出的额度不足 / 内容拒绝直接结束。AI 优先：先请 AI 判断，AI 判换号、结束、等待
+        # 或请求失败时仍用程序认出的错误（额度不足要锁号换号）；AI 判回复才代答。
+        if known and not dola_responder.ai_first():
+            raise known
         decision = None
         if dola_responder.enabled():
-            _emit_note_text(on_poll, "dola：正在请 AI 判断上游回复")
+            _emit_note_text(on_poll, "dola：AI 优先，正在请 AI 判断上游回复" if dola_responder.ai_first()
+                            else "dola：正在请 AI 判断上游回复")
             decision = asyncio.run(responder.decide(text))
+        if known and not (decision and decision["action"] == "reply"):
+            raise known
         if not decision:
             decision = responder.rule(text)
             if not decision and dola_responder.enabled():

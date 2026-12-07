@@ -878,6 +878,36 @@ async def poll_conversation(account: str, page, context, conversation_id: str,
                     emit_feedback(on_poll, progress=f"dola 问用哪个画面比例，已回复「{pick}」，等待出片")
                     continue
         joined = "\n".join(texts)
+        # AI 优先：回复已说完、会话里没有视频 / 工具 / 生成标记、AI 还没判过这句时，先请 AI 判断，
+        # 不等 45 秒、也不先按话术判失败。失败卡片仍由程序处理；AI 判等待或请求失败时走下面的程序规则。
+        if (dola_responder.ai_first() and latest and latest_text and latest.get("finished")
+                and not latest.get("tools") and not accepted and latest_text not in responder.seen
+                and latest.get("index") not in answered):
+            from upstream_reply import final_generation_failure
+            if not final_generation_failure(latest, False):
+                responder.context["attachments"] = poll.get("userAttachments") or 0
+                emit_feedback(on_poll, progress="dola：AI 优先，正在请 AI 判断上游回复")
+                decision = await responder.decide(latest_text)
+                if decision and decision["action"] != "wait":
+                    emit_feedback(on_poll, progress=f"dola AI 判断：{dola_responder.DECISION_ACTIONS[decision['action']]}，{decision['reason']}")
+                    if decision["action"] in ("switch_account", "stop"):
+                        # 程序也认出了每日上限 / 额度不足：用程序的错误，保留锁号和换号规则
+                        if (poll.get("assistantCount") == 1
+                                and (DAILY_LIMIT_PATTERN.search(joined) or FREE_LIMIT_REPLY.search(joined))):
+                            raise AccountLimitedError(f"账号每日生成上限: {joined[:1000]}")
+                        if reply_failure(joined) == "额度不足":
+                            raise CreditError(f"额度不足: {joined[:1000]}")
+                    reply = dola_responder.decision_reply(decision, latest_text)
+                    if reply and await _answer(reply):
+                        tried_replies.append(f"AI 代答：{reply}")
+                        answered.add(latest.get("index"))
+                        emit_feedback(on_poll, progress=f"dola 未开始生成，已 AI 代答：{reply[:60]}，等待开始生成")
+                        stall_key = None
+                        continue
+                elif decision:
+                    emit_feedback(on_poll, progress=f"dola AI 判断：继续等待，{decision['reason']}；改用程序规则核对")
+                elif responder.last_error:
+                    emit_feedback(on_poll, progress=f"dola：AI 判断失败（{responder.last_error[:80]}），改用程序规则")
         category = None
         if not videos and (joined or latest):
             category = reply_failure(joined)
