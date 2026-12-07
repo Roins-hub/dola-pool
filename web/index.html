@@ -936,7 +936,7 @@ input[type=checkbox]:active{transform:scale(.88)}
   <section id="tab-tasks" style="display:none">
     <div class="card">
       <div class="toolbar">
-        <h1 class="page-title" id="tasksTitle">任务列表（最近 50 条）</h1>
+        <h1 class="page-title" id="tasksTitle">任务列表</h1>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <input type="search" id="search_tasks" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px;background:var(--bg);color:var(--text);width:220px" placeholder="搜索提示词 / 账号 / ID / 报错" oninput="setSearch('tasks',this.value)">
           <button class="btn" onclick="selAllToggle('tasks')">全选 / 取消</button>
@@ -1370,7 +1370,7 @@ async function loadRuntimeCard(host){
 function runtimeShown(it,v){return it.kind==='bool'?(v?'开':'关'):`${v} ${it.unit}`;}
 function renderRuntime(host,note){
   host=host||q('#setRt');if(!host)return;
-  let group='',html=`<h2>运行参数</h2><p class="hint">排队、重试、豆包确认和数据清理。原来只能写在 dola.env 里；在这里改过的以这里为准，「恢复默认」回到 dola.env 的值。</p>`;
+  let group='',html=`<h2>运行参数</h2><p class="hint">排队、重试、豆包确认、数据清理和列表显示条数。原来只能写在 dola.env 里；在这里改过的以这里为准，「恢复默认」回到 dola.env 的值。</p>`;
   RUNTIME_ITEMS.forEach(it=>{
     if(it.group!==group){html+=(group?'</section>':'')+`<section class="rt-box"><h3 class="rt-group">${esc(it.group)}</h3>`;group=it.group;}
     const id='rt_'+it.key;
@@ -4338,9 +4338,9 @@ if(typeof document.addEventListener==='function'){
   window.addEventListener('resize',()=>closeTaskMenu());
 }
 async function loadTasks(){
-  const r=await api('/api/admin/tasks?limit='+(SEARCH.tasks?200:50)+searchQS('tasks'));
+  const r=await api('/api/admin/tasks'+(SEARCH.tasks?'?'+searchQS('tasks').slice(1):''));
   const tt=q('#tasksTitle');
-  if(tt)tt.textContent=SEARCH.tasks?'任务列表（搜索结果 '+r.tasks.length+' 条，最多显示 200 条）':'任务列表（最近 50 条）';
+  if(tt)tt.textContent=SEARCH.tasks?`任务列表（搜索结果 ${r.tasks.length} 条，最多显示 ${r.limit} 条）`:`任务列表（最近 ${r.limit||r.tasks.length} 条）`;
   if(r.now)SERVER_SKEW=r.now-Date.now()/1000;
   TASK_MAP={};
   r.tasks.forEach(t=>{TASK_MAP[t.id]=t;});
@@ -4449,10 +4449,12 @@ function fmtDur(s){
   return m+' 分 '+sec+' 秒';
 }
 async function loadVideos(){
-  const r=await api('/api/admin/videos'+(SEARCH.videos?'?limit=500'+searchQS('videos'):''));
+  const r=await api('/api/admin/videos'+(SEARCH.videos?'?'+searchQS('videos').slice(1):''));
   const total=r.total||0;
   const avail=r.available||0;
-  q('#videoStat').textContent=`视频总数：${total}（正常 ${avail} / 已删除 ${total-avail}）`;
+  const shown=(r.videos||[]).length;
+  q('#videoStat').textContent=`视频总数：${total}（正常 ${avail} / 已删除 ${total-avail}）`
+    +(SEARCH.videos?` · 搜索结果 ${shown} 个，最多显示 ${r.limit} 个`:(total>shown?` · 列表显示最近 ${shown} 个（可在「设置 → 运行参数」调整）`:''));
   allVideoIds=(r.videos||[]).map(v=>v.id);
   const rows=(r.videos||[]).map(v=>{
     const size=fmtSize(v.video_size||v.file_size);

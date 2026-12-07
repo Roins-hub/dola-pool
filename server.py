@@ -4590,10 +4590,12 @@ async def admin_runtime_settings_save(body: RuntimeSettingsPatch, x_admin_key: s
 
 
 @app.get("/api/admin/tasks")
-async def admin_tasks(limit: int = 50, q: str = "", x_admin_key: str | None = Header(default=None)):
+async def admin_tasks(limit: int | None = None, q: str = "", x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
-    limit = min(max(limit, 1), 200)
-    # q：面板搜索，查整个历史（不止最近 50 条）
+    # 默认条数在面板「设置 → 运行参数」里改；q：面板搜索，查整个历史，至少 200 条
+    if limit is None:
+        limit = max(config.PANEL_TASK_LIMIT, 200) if q.strip() else config.PANEL_TASK_LIMIT
+    limit = min(max(limit, 1), 1000)
     tasks = store.search_tasks(q, limit) if q.strip() else store.recent_tasks(limit)
     for t in tasks:
         # 任务列表显示实际账号所属站点。历史任务里模型名可能仍是 seedance-*，
@@ -4619,16 +4621,17 @@ async def admin_tasks(limit: int = 50, q: str = "", x_admin_key: str | None = He
             t["progress"] = _progress_payload(status=t["status"], created_at=t.get("created_at"),
                                               duration=t.get("duration"))
     # 服务器当前时间：面板用它校正浏览器时钟偏差，实时计时才准
-    return {"tasks": tasks, "now": time.time()}
+    return {"tasks": tasks, "now": time.time(), "limit": limit}
 
 
 @app.get("/api/admin/videos")
-async def admin_videos(limit: int = 100, q: str = "", x_admin_key: str | None = Header(default=None)):
-    """视频管理：已完成任务的列表 + 文件元数据（老任务按需从磁盘补大小）。q：搜索整个历史。"""
+async def admin_videos(limit: int | None = None, q: str = "", x_admin_key: str | None = Header(default=None)):
+    """视频管理：最近 N 个已完成任务 + 文件元数据（老任务按需从磁盘补大小）。q：搜索整个历史。"""
     _admin_auth(x_admin_key)
-    limit = min(max(limit, 1), 500)
-    rows = (store.search_tasks(q, limit, status="completed") if q.strip()
-            else store.recent_tasks(limit))
+    if limit is None:
+        limit = max(config.PANEL_VIDEO_LIMIT, 500) if q.strip() else config.PANEL_VIDEO_LIMIT
+    limit = min(max(limit, 1), 2000)
+    rows = store.search_tasks(q, limit, status="completed")
     out = []
     for r in rows:
         if r.get("status") != "completed":
@@ -4660,6 +4663,7 @@ async def admin_videos(limit: int = 100, q: str = "", x_admin_key: str | None = 
     stats = store.video_stats()
     return {
         "videos": out,
+        "limit": limit,
         "total": stats["total"],
         "available": stats["available"],
     }

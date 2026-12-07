@@ -355,6 +355,9 @@ REFERENCE_TOTAL_MAX_BYTES = int(
 MAX_PROMPT_CHARS = int(os.getenv("DOLA_MAX_PROMPT_CHARS", "20000"))
 # 已结束任务的保留天数：超期自动删记录 + 删对应视频文件（0 = 不清理）
 TASK_RETENTION_DAYS = float(os.getenv("DOLA_TASK_RETENTION_DAYS", "14"))
+# 面板列表默认显示条数：任务列表 = 最近 N 条任务，视频管理 = 最近 N 个已完成视频（面板「设置 → 运行参数」可改）
+PANEL_TASK_LIMIT = int(os.getenv("DOLA_PANEL_TASK_LIMIT", "50"))
+PANEL_VIDEO_LIMIT = int(os.getenv("DOLA_PANEL_VIDEO_LIMIT", "100"))
 # 出片文件目录体积上限（超过就按时间从旧到新删）
 DOWNLOAD_MAX_BYTES = int(os.getenv("DOLA_DOWNLOAD_MAX_BYTES", str(20 * 1024 * 1024 * 1024)))
 # 排队进度预估：各档位出片平均耗时（秒）兜底值（样本够多时用近 3 天实测均值）

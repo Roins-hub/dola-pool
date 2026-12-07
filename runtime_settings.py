@@ -47,6 +47,12 @@ ITEMS = [
     {"key": "MAX_PROMPT_CHARS", "group": "数据", "label": "提示词最大字数", "kind": "int",
      "min": 100, "max": 100000, "unit": "字",
      "hint": "超过这个长度的提示词直接拒绝（HTTP 422）。"},
+    {"key": "PANEL_TASK_LIMIT", "group": "面板显示", "label": "任务列表显示条数", "kind": "int",
+     "min": 10, "max": 1000, "unit": "条",
+     "hint": "任务列表默认显示最近多少条任务；搜索时至少查 200 条。条数越多，自动刷新越慢。"},
+    {"key": "PANEL_VIDEO_LIMIT", "group": "面板显示", "label": "视频管理显示条数", "kind": "int",
+     "min": 10, "max": 2000, "unit": "个",
+     "hint": "视频管理默认显示最近多少个已完成的视频；搜索时至少查 500 条。只影响列表显示，不删除任何视频。"},
 ]
 BY_KEY = {item["key"]: item for item in ITEMS}
 # dola.env / 内置默认值：清除面板设置时回到这里

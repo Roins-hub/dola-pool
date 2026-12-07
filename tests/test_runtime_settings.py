@@ -104,3 +104,31 @@ def test_admin_endpoint_saves_applies_and_needs_login(tmp_path, monkeypatch):
     assert item(saved, "TASK_RETENTION_DAYS")["value"] == 30 == item(read, "TASK_RETENTION_DAYS")["value"]
     assert config.TASK_RETENTION_DAYS == 30.0 and config.DOUBAO_ALLOW_PAID is False
     assert json.loads(storage.get_setting(rs.STORE_KEY)) == {"DOUBAO_ALLOW_PAID": False, "TASK_RETENTION_DAYS": 30}
+
+
+def test_panel_list_limits_follow_the_runtime_setting(tmp_path, monkeypatch):
+    import server
+    storage = TaskStore(str(tmp_path / "tasks.db"))
+    monkeypatch.setattr(server, "store", storage)
+    monkeypatch.setattr(server, "ADMIN_SESSIONS", {"admin-test": {
+        "username": "admin", "expires_at": time.time() + 3600}})
+    monkeypatch.setattr(server, "user_get", lambda name: {"enabled": True})
+    for i in range(30):
+        storage.create(f"t{i:02d}", "seedance-2.0-fast", f"prompt {i}", "16:9", 5)
+        if i % 2 == 0:
+            storage.update(f"t{i:02d}", status="completed")
+    rs.commit(*rs.update({"PANEL_TASK_LIMIT": 12, "PANEL_VIDEO_LIMIT": 10}))
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
+            headers = {"X-Admin-Key": "admin-test"}
+            tasks = (await client.get("/api/admin/tasks", headers=headers)).json()
+            videos = (await client.get("/api/admin/videos", headers=headers)).json()
+            found = (await client.get("/api/admin/tasks", params={"q": "prompt"}, headers=headers)).json()
+            return tasks, videos, found
+
+    tasks, videos, found = run(scenario())
+    assert tasks["limit"] == 12 and len(tasks["tasks"]) == 12
+    # 视频管理按已完成任务计数，不是「最近 N 条任务里碰巧完成的」
+    assert videos["limit"] == 10 and len(videos["videos"]) == 10 and videos["total"] == 15
+    assert found["limit"] == 200 and len(found["tasks"]) == 30
