@@ -70,7 +70,7 @@ sudo systemctl restart dola-pool
 
 ### 3.3 确认生效
 
-- 面板右上角设置中的「2.0 的 15 秒」可以打开（未安装 CloakBrowser 时开关为灰色）。
+- 面板「设置」页的「2.0 的 15 秒」可以打开（未安装 CloakBrowser 时开关为灰色）。
 - 对一个 Cookie 账号点击「验证」，成功后服务器上会出现 `accounts/<账号>/cloak-profile/` 目录。
 
 ## 4. Docker 部署

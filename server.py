@@ -44,6 +44,7 @@ import updater
 import upscale
 import dola_responder
 import work_reply
+import runtime_settings
 import video_link
 from prompt_context import dispatch_prompt, reference_supplement
 from add_account import add_account_flow
@@ -1533,6 +1534,8 @@ async def resume_incomplete_tasks():
     open_thread_pool()
     _load_responder()
     work_reply.apply_saved(store.get_setting(WORK_15S_KEY), store.get_setting(WORK_15S_CONCURRENCY_KEY))
+    for problem in runtime_settings.apply_saved(store.get_setting(runtime_settings.STORE_KEY)):
+        print(f"[startup] 面板运行参数有误，已用默认值：{problem}", flush=True)
     # 15 秒额度锁在号池库里；按任务记录补齐，升级前用过的号不必各撞一次上限
     work_since = time.time() - work_reply.WORK_QUOTA_SECONDS
     restored = pool.restore_work_quota(store.work_videos_since(work_since))
@@ -4562,6 +4565,28 @@ async def admin_set_concurrency(body: ConcurrencySettings,
     store.set_global_concurrency(body.max_concurrency)
     pool.set_max_concurrency(body.max_concurrency)
     return _concurrency_settings()
+
+
+class RuntimeSettingsPatch(BaseModel):
+    values: dict[str, bool | int | float | None]
+
+
+@app.get("/api/admin/settings/runtime")
+async def admin_runtime_settings(x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    return runtime_settings.view()
+
+
+@app.patch("/api/admin/settings/runtime")
+async def admin_runtime_settings_save(body: RuntimeSettingsPatch, x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    try:
+        saved, staged = runtime_settings.update(body.values)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    store.set_setting(runtime_settings.STORE_KEY, saved)
+    runtime_settings.commit(saved, staged)
+    return runtime_settings.view()
 
 
 @app.get("/api/admin/tasks")
