@@ -115,6 +115,20 @@ def test_waiting_for_confirmation_after_reading_the_skill_is_answered(monkeypatc
     assert page.typed == ["确认"]
 
 
+DOLA_JA_WAITING = ("補足: `seedance_2.0_fast` は 5–15 秒・4:3 に対応しているため、ご指定のモデル・尺・比率そのままで実行できます。\n\n"
+                   "**この内容で生成してよろしければ「確認 / OK / 生成開始」とお返事ください。**")
+
+
+def test_japanese_confirmation_request_is_answered_not_failed(monkeypatch):
+    # 2026-12-07 acc139：读完 SKILL.md 后用日文请求确认，被判成「生成失败」
+    reading = bot(DOLA_JA_WAITING, tool=True)
+    reading["messages"][0]["content_block"][-1]["content"]["generic_tool_block"]["tool_name"] = "read_file"
+    page = Page([reading] * 8 + [video()])
+    _, item = session(monkeypatch, page)
+    item.duration, item.ratio, item.model = 15, "4:3", "seedance-2.0-fast"
+    wait(item)
+    assert page.typed == ["确认"]
+
 def test_confirmed_task_still_ends_when_nothing_more_happens(monkeypatch):
     reading = bot(DOUBAO_WAITING, tool=True)
     reading["messages"][0]["content_block"][-1]["content"]["generic_tool_block"]["tool_name"] = "read_file"
@@ -138,6 +152,10 @@ def test_started_generation_is_never_confirmed_again(monkeypatch):
 @pytest.mark.parametrize("text,expected", [
     (DOUBAO_WAITING, True), ("请确认以上参数：回复\"确认 / 开始生成\"即按此执行。", True),
     ("この内容でよろしければ「確認」と返信してください。", True),
+    ("**この内容で生成してよろしければ「確認 / OK / 生成開始」とお返事ください。** スタイル後半のトーン変更があれば、あわせてご指示ください。", True),
+    ("確認（「生成して」「OK」等）をいただければ、上記パラメータで 1 本を生成します。", True),
+    ("Please confirm the parameters above and I will start generating.", True),
+    ("動画の生成を開始しました。確認できます。", False),
     ("视频已开始生成，确认后可查看。", False), ("正在生成，请确认网络。", False),
     ("参数确认无误，视频如下。", False), ("", False),
 ])
