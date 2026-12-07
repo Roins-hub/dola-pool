@@ -277,3 +277,49 @@ def test_unreadable_second_check_never_switches_accounts(monkeypatch):
     item.find_conversation = lookup
     with pytest.raises(TimeoutError, match="不换号重提"):
         _run(item.send(PROMPT))
+
+
+def test_reply_skips_a_hidden_ask_box_and_types_into_the_composer(monkeypatch):
+    """2026-12-07 acc141：旧卡片输入框藏着时点击会 8 秒超时，回复没发出。"""
+    page = Page([video()])
+    _, item = session(monkeypatch, page)
+    hidden = Target(1, page, "ask")
+
+    async def invisible():
+        return False
+    hidden.is_visible = invisible
+    page.get_by_placeholder = lambda pattern: hidden
+    page.locator = lambda selector: Target(1, page, "composer")
+    _run(item.type_reply("确认"))
+    assert page.typed == ["确认"] and page.clicked == ["composer"]
+
+
+def test_reply_focuses_the_composer_when_an_overlay_blocks_clicks(monkeypatch):
+    page = Page([video()])
+    _, item = session(monkeypatch, page)
+    focused = []
+    composer = Target(1, page, "composer")
+
+    async def blocked(**kwargs):
+        raise TimeoutError("Locator.click: Timeout 8000ms exceeded.")
+
+    async def focus(**kwargs):
+        focused.append(True)
+    composer.click, composer.focus = blocked, focus
+    page.locator = lambda selector: composer
+    _run(item.type_reply("确认"))
+    assert focused and page.typed == ["确认"]
+
+
+def test_reply_still_fails_when_nothing_can_take_the_text(monkeypatch):
+    page = Page([video()])
+    _, item = session(monkeypatch, page)
+    composer = Target(1, page, "composer")
+
+    async def blocked(**kwargs):
+        raise TimeoutError("Locator.click: Timeout 8000ms exceeded.")
+    composer.click = composer.focus = blocked
+    page.locator = lambda selector: composer
+    with pytest.raises(TimeoutError):
+        _run(item.type_reply("确认"))
+    assert page.typed == []

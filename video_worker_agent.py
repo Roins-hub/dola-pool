@@ -1024,9 +1024,23 @@ class _WorkSession:
     async def type_reply(self, reply: str):
         """打字回复。选择题卡片有自己的输入框（「または、自分の回答を入力してください」）时填那里。"""
         page = self.page
+        # 2026-12-07 acc141：点输入框 8 秒超时、回复没打进去。藏起来的旧卡片输入框不用；
+        # 点不中（被浮层挡住）时直接聚焦再输入。
         box = page.get_by_placeholder(ASK_INPUT_RE)
-        target = box.last if await box.count() else page.locator(VISIBLE_COMPOSER).first
-        await target.click(timeout=8000)
+        targets = [box.last] if await box.count() and await box.last.is_visible() else []
+        targets.append(page.locator(VISIBLE_COMPOSER).first)
+        error = None
+        for target in targets:
+            try:
+                await target.click(timeout=8000)
+                break
+            except Exception as exc:  # noqa: BLE001 - 换下一个输入框或改用聚焦
+                error = error or exc
+        else:
+            try:
+                await targets[-1].focus(timeout=4000)
+            except Exception:  # noqa: BLE001
+                raise error from None
         await page.keyboard.insert_text(reply)
         await page.wait_for_timeout(1000)
         if self.site == sites.DOUBAO:
