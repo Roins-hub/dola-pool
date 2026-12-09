@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script id="sideInit">try{if(localStorage.getItem('dola_side_mini')==='1')document.documentElement.classList.add('side-mini')}catch(e){}</script>
 <title>dola-pool 管理面板</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3CclipPath id='p'%3E%3Ccircle cx='10' cy='14' r='5.6'/%3E%3C/clipPath%3E%3Ccircle cx='10' cy='14' r='5.6' fill='%23fff'/%3E%3Crect x='2' y='14.6' width='16' height='10' fill='%232fb383' clip-path='url%28%23p%29'/%3E%3Crect x='16.4' y='1.5' width='3.6' height='21' rx='1.8' fill='%230e7a59'/%3E%3Ccircle cx='10' cy='14' r='7.2' fill='none' stroke='%230e7a59' stroke-width='3.2'/%3E%3C/svg%3E">
 <script id="native-dialogs">
@@ -128,6 +129,23 @@ a:hover{text-decoration:underline;text-underline-offset:3px}
 .nav-item:hover{background:#e9eeeb}
 .nav-item.on{background:var(--active);color:var(--text);font-weight:600}
 .nav-item.on svg{stroke:var(--accent)}
+/* ---- 左侧菜单折叠：只留图标，右边内容变宽（宽屏才有） ---- */
+.side-toggle{margin-top:auto;color:#6b706e}
+.side-toggle svg{transition:transform 320ms var(--ease-out)}
+.side-toggle span,.nav-item span{white-space:nowrap;transition:opacity 180ms ease}
+.brand-t,.brand::after{white-space:nowrap;transition:opacity 180ms ease}
+@media (min-width:1101px){
+  .sidebar{transition:width 320ms var(--ease-out)}
+  .side-foot{transition:left 320ms var(--ease-out)}
+  main{transition:margin-left 320ms var(--ease-out)}
+  .nav-item{overflow:hidden;transition:background-color .15s,color .15s,padding 320ms var(--ease-out)}
+  .brand{overflow:hidden}
+  :root.side-mini{--side:64px}
+  .side-mini .nav-item{padding:0 12px}
+  .side-mini .nav-item span,.side-mini .brand-t,.side-mini .brand::after{opacity:0;pointer-events:none}
+  .side-mini .side-toggle svg{transform:rotate(180deg)}
+}
+@media (max-width:1100px){.side-toggle{display:none}}
 /* the old sidebar foot becomes the top bar: same elements, same handlers */
 .side-foot{position:fixed;top:0;left:var(--side);right:var(--inset);height:var(--top);z-index:31;display:flex;flex-direction:row;
   align-items:center;gap:8px;padding:0 4px 0 var(--pad);background:var(--frame)}
@@ -837,6 +855,7 @@ input[type=checkbox]:active{transform:scale(.88)}
     <button class="nav-item" data-tab="keys" onclick="switchTab('keys')"><svg viewBox="0 0 24 24"><circle cx="8" cy="14.4" r="4.3"/><path d="M11.2 11.2l8-8M17 5.4l2.4 2.4M14.4 8l2.4 2.4"/></svg><span>API 密钥</span></button>
     <button class="nav-item" data-tab="settings" onclick="switchTab('settings')"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>设置</span></button>
   </nav>
+  <button type="button" class="nav-item side-toggle" id="sideToggle" onclick="toggleSide()" aria-expanded="true" title="收起菜单"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.6"/><path d="M9 4v16M15.5 9.5 13 12l2.5 2.5"/></svg><span>收起菜单</span></button>
 
   <div class="side-foot">
     <label class="sw-row"><input type="checkbox" id="autoCk" checked onchange="autoRefresh=this.checked">自动刷新</label>
@@ -2308,6 +2327,18 @@ function videoSelButtons(){
   const s=q('#btnStoreVideos');
   if(s){s.style.display=STORAGE_READY?'':'none';
     if(!s.textContent.startsWith('转存中')){s.disabled=selVideos.size===0;s.textContent=selVideos.size?`转存选中（${selVideos.size}）`:'转存选中';}}
+}
+
+/* 左侧菜单折叠：记在本机浏览器里，下次打开保持 */
+function sideMiniView(){
+  const mini=document.documentElement.classList.contains('side-mini'),b=q('#sideToggle');
+  if(b){b.setAttribute('aria-expanded',String(!mini));b.title=mini?'展开菜单':'收起菜单';b.querySelector('span').textContent=mini?'展开菜单':'收起菜单';}
+  document.querySelectorAll('.side-nav .nav-item').forEach(n=>{if(mini)n.title=n.textContent.trim();else n.removeAttribute('title');});
+}
+function toggleSide(){
+  const mini=document.documentElement.classList.toggle('side-mini');
+  try{localStorage.setItem('dola_side_mini',mini?'1':'0');}catch(e){}
+  sideMiniView();
 }
 
 /** 任务 / 视频行里的超分状态与按钮（只对已完成、视频还在的任务显示） */
@@ -4810,6 +4841,7 @@ async function startStress(){
 }
 
 /* 启动：探测鉴权，401 才弹登录遮罩（ADMIN_KEY 留空时免登录） */
+sideMiniView();
 (async function boot(){
   await rememberPageVersion();
   try{ await api('/api/admin/accounts'); hide('loginMask'); shellEnter(); refresh(); checkUpdateBadge(); }
