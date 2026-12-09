@@ -4,7 +4,7 @@ import json
 import pytest
 
 from test_task_deadline import _run
-from test_work_session import Page, SkillPage, Target, bot, send_session, session, video, wait, PROMPT
+from test_work_session import Page, SkillPage, Target, bot, load_agent, send_session, session, video, wait, PROMPT
 from work_reply import waits_for_confirmation
 
 LISTING = {"code": 0, "data": {"featured": [{"name": "dola-creative-video", "display_name": "クリエイティブ動画",
@@ -38,7 +38,9 @@ def test_other_editor_implementation_still_reaches_the_skill_menu(monkeypatch):
     page.editor_ready = lambda: False
     page.get_by_text = lambda pattern: Target()
     page.locator = lambda selector: Target(1 if selector.startswith('[contenteditable') else 0)
+    reloads = no_reload(item)
     _run(item.enter_work_mode())
+    assert reloads == [1]
 
 
 def test_missing_editor_stops_before_typing(monkeypatch):
@@ -48,9 +50,80 @@ def test_missing_editor_stops_before_typing(monkeypatch):
     page.editor_ready = lambda: False
     page.locator = lambda selector: Target(0)
     page.get_by_text = lambda pattern: Target()
+    reloads = no_reload(item)
     with pytest.raises(agent.PreSubmissionParametersError, match="编辑器 90 秒没有加载出来.*尚未发送"):
         _run(item.enter_work_mode())
-    assert not page.keys and not item.sent
+    assert not page.keys and not item.sent and reloads == [1]     # 刷新过一次仍不行才报错
+
+
+def no_reload(item):
+    """把刷新页面换成计数，返回刷新次数列表。"""
+    reloads = []
+
+    async def reopen():
+        reloads.append(1)
+    item.open_chat = reopen
+    return reloads
+
+
+def test_slow_editor_reloads_the_page_once_before_typing(monkeypatch):
+    # 2026-12-07 acc141：代理一半连接 502，编辑器 75 秒才出来，发送后网页没发出请求
+    page = SkillPage("クリエイティブ動画")
+    agent, item = session(monkeypatch, page)
+    allow(item)
+    states = iter([False] * 61 + [True])
+    page.editor_ready = lambda: next(states)
+    page.get_by_text = lambda pattern: Target()
+    notes = []
+    monkeypatch.setattr(agent, "emit_feedback", lambda on_poll, **kw: notes.append(kw.get("progress", "")))
+    reloads = no_reload(item)
+    _run(item.enter_work_mode())
+    assert reloads == [1] and not page.keys
+    assert any("60 秒没加载好，刷新页面" in n for n in notes)
+
+
+def test_editor_is_not_reloaded_once_a_send_was_tried(monkeypatch):
+    page = SkillPage("クリエイティブ動画")
+    _, item = session(monkeypatch, page)
+    allow(item)
+    states = iter([False] * 70 + [True])
+    page.editor_ready = lambda: next(states)
+    page.get_by_text = lambda pattern: Target()
+    reloads = no_reload(item)
+    item.submit_clicked = True
+    _run(item.enter_work_mode())
+    item.submit_clicked = False
+    states = iter([False] * 70 + [True])
+    _run(item.enter_work_mode(reload=False))
+    assert reloads == []
+
+
+def test_failure_screenshot_is_saved_and_old_ones_pruned(monkeypatch, tmp_path):
+    import os
+    import time as clock
+    agent = load_agent(monkeypatch)
+    monkeypatch.setattr(agent.config, "WORK_FAILURE_SHOT_DIR", str(tmp_path / "shots"))
+    monkeypatch.setattr(agent, "FAILURE_SHOT_KEEP", 3)
+    (tmp_path / "shots").mkdir()
+    for i in range(4):
+        old = tmp_path / "shots" / f"old{i}.png"
+        old.write_bytes(b"x")
+        stamp = clock.time() - (10 * 86400 if i == 0 else 100 - i)
+        os.utime(old, (stamp, stamp))
+
+    class Shot:
+        async def screenshot(self, path, timeout):
+            open(path, "wb").write(b"png")
+
+    path = _run(agent._failure_shot(Shot(), "acc9"))
+    names = sorted(p.name for p in (tmp_path / "shots").iterdir())
+    assert path.endswith("-acc9.png") and len(names) == 3 and "old0.png" not in names
+
+    class Broken:
+        async def screenshot(self, path, timeout):
+            raise RuntimeError("Target page, context or browser has been closed")
+
+    assert _run(agent._failure_shot(Broken(), "acc9")) == ""      # 存不下不影响原报错
 
 
 def test_dola_attaches_the_official_skill_without_the_menu(monkeypatch):

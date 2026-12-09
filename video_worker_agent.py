@@ -69,6 +69,12 @@ STALLED_POLLS = 9
 ANSWER_WAIT_POLLS = 12
 # 点「工作」后等工作模式编辑器挂载：代理慢时先显示普通输入框，往里打字等于没选技能
 WORK_EDITOR_SECONDS = 90
+# 首次进入工作模式时编辑器这么久还没好，就刷新页面再试一次（2026-12-07 acc141：代理一半连接 502，
+# 编辑器 75 秒才出来，点发送后网页没发出请求）。刷新只在发送之前做，不会重复提交。
+WORK_EDITOR_RELOAD_SECONDS = 60
+# 工作模式失败时保存页面截图（只存服务器本地，不对外提供），超过这么多天或这么多张就清理
+FAILURE_SHOT_DAYS = 7
+FAILURE_SHOT_KEEP = 200
 # 同一道选择题最多答这么多次：先点选项，不行再打字
 ASK_ROUNDS = 3
 # 连续这么多轮读不到会话就在进度里说一声（代理不稳时页面内请求会失败，照样接着等）
@@ -528,7 +534,8 @@ class _WorkSession:
             raise UpstreamReplyError("参考图不可用", self.reference_error,
                                      generation_started=False, allow_account_retry=False)
 
-    async def enter_work_mode(self):
+    async def enter_work_mode(self, reload: bool = True):
+        """reload=True：编辑器 WORK_EDITOR_RELOAD_SECONDS 秒没好就刷新页面重来一次（只在发送之前调用）。"""
         if self.site == sites.DOUBAO:
             workspace = self.page.locator('[data-testid="workspace-switch-chip"]')
             if await workspace.count() and re.search(r"豆包\s*工作", await workspace.first.inner_text()):
@@ -558,22 +565,32 @@ class _WorkSession:
         if self.site == sites.DOUBAO:
             # 豆包先显示临时 textarea，再挂载技能输入框；等技能按钮出现后再输入，避免草稿被重绘清空。
             await self.page.locator('[data-testid="general-agent-skill-button"]').wait_for(state="visible", timeout=45000)
+        elif reload and not (self.sent or self.submit_clicked):
+            if not await self.wait_work_editor(WORK_EDITOR_RELOAD_SECONDS, final=False):
+                emit_feedback(self.on_poll, progress=f"工作模式：编辑器 {WORK_EDITOR_RELOAD_SECONDS} 秒没加载好，刷新页面重试")
+                print(f"[{self.account}] 工作模式编辑器 {WORK_EDITOR_RELOAD_SECONDS} 秒未就绪，刷新页面", flush=True)
+                await self.open_chat()
+                await self.enter_work_mode(reload=False)
+                return
         else:
             await self.wait_work_editor()
         await self.raise_if_blocked()
 
-    async def wait_work_editor(self):
-        for elapsed in range(WORK_EDITOR_SECONDS):
+    async def wait_work_editor(self, seconds: int = WORK_EDITOR_SECONDS, *, final: bool = True) -> bool:
+        """编辑器就绪返回 True；final=False 时等不到就返回 False（由调用方刷新页面），否则按原规则判断或报错。"""
+        for elapsed in range(seconds):
             if await self.page.evaluate(EDITOR_READY_JS, COMPOSER):
                 await self.page.wait_for_timeout(1500)
-                return
+                return True
             self.raise_if_rejected()
             if elapsed and elapsed % 15 == 0:
                 emit_feedback(self.on_poll, progress=f"工作模式：等待编辑器加载（{elapsed} 秒）")
             await self.page.wait_for_timeout(1000)
+        if not final:
+            return False
         await self.raise_if_blocked()
         if await self.page.locator('[contenteditable="true"]:visible').count():
-            return                            # 编辑器换了实现：交给技能菜单，选不上会在发送前停
+            return True                       # 编辑器换了实现：交给技能菜单，选不上会在发送前停
         raise PreSubmissionParametersError(
             f"{self.account} 工作模式编辑器 {WORK_EDITOR_SECONDS} 秒没有加载出来，请检查账号代理速度，尚未发送生成")
 
@@ -843,7 +860,7 @@ class _WorkSession:
         if await self.skill_selected():
             return
         if await self.page.get_by_text(WORK_TAB_RE).count():
-            await self.enter_work_mode()
+            await self.enter_work_mode(reload=False)
         elif not await self.page.locator(VISIBLE_COMPOSER).count():
             await self.raise_if_blocked()
             raise PreSubmissionParametersError(f"{self.account} 工作模式输入框不见了")
@@ -1586,6 +1603,8 @@ async def _work_browser(account: str, on_poll=None, *, ratio=None, attachments=0
             await session.open_chat()
             yield session
         except Exception as exc:
+            if session is not None:
+                await _failure_shot(session.page, account, on_poll)
             if not browser_error(exc):
                 raise
             raise translate_browser_error(exc, account, bool(session and session.went_out())) from exc
@@ -1597,6 +1616,26 @@ async def _work_browser(account: str, on_poll=None, *, ratio=None, attachments=0
                 print(f"[{account}] 工作模式关闭浏览器失败：{short_error(exc)}", flush=True)
             finally:
                 shutil.rmtree(Path(profile), ignore_errors=True)
+
+
+async def _failure_shot(page, account: str, on_poll=None) -> str:
+    """工作模式失败时存一张页面截图，便于事后看页面状态；存不下不影响原来的报错。"""
+    try:
+        folder = Path(config.WORK_FAILURE_SHOT_DIR)
+        folder.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        shots = sorted(folder.glob("*.png"), key=lambda f: f.stat().st_mtime)
+        for old in shots[:max(0, len(shots) - FAILURE_SHOT_KEEP + 1)] + [
+                f for f in shots if now - f.stat().st_mtime > FAILURE_SHOT_DAYS * 86400]:
+            old.unlink(missing_ok=True)
+        path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{account}.png"
+        await asyncio.wait_for(page.screenshot(path=str(path), timeout=10000), 15)
+        print(f"[{account}] 工作模式失败截图：{path}", flush=True)
+        emit_feedback(on_poll, progress=f"工作模式：已保存失败截图 {path.name}")
+        return str(path)
+    except Exception as exc:  # noqa: BLE001 - 截图只是诊断
+        print(f"[{account}] 工作模式失败截图没存下：{short_error(exc)}", flush=True)
+        return ""
 
 
 def _stage(account, on_poll, text):

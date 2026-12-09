@@ -100,6 +100,8 @@ VIDEO_DELIVERY = os.getenv("DOLA_VIDEO_DELIVERY", "download").strip().lower()
 
 # 视频下载目录（出片后下载转存，FastAPI 以静态文件方式对外提供）
 DOWNLOAD_DIR = os.getenv("DOLA_DOWNLOAD_DIR", "downloads")
+# 工作模式失败截图（只存本地，不挂到网页上）
+WORK_FAILURE_SHOT_DIR = os.getenv("DOLA_WORK_FAILURE_SHOT_DIR", "debug/work")
 
 # 浏览器显式代理（P0 结论：不能依赖系统代理，Clash 规则变化会把 dola 分流到直连被墙）。
 # 必须是指向 JP/KR 出口的代理；留空 = 跟随系统代理（仅调试用）。
