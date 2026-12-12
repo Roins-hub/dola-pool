@@ -163,8 +163,8 @@ def load_agent(monkeypatch):
             DAILY_LIMIT_PATTERN=re.compile("每日生成上限|動画生成の 1日あたりの上限")),
     }
     for name, stub in stubs.items():
-        monkeypatch.setitem(sys.modules, name, stub)
-    path = Path(__file__).resolve().parent.parent / "video_worker_agent.py"
+        monkeypatch.setitem(sys.modules, "dola_pool.automation." + name, stub)
+    path = Path(__file__).resolve().parent.parent / "dola_pool/automation/video_worker_agent.py"
     spec = importlib.util.spec_from_file_location("video_worker_agent_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -220,7 +220,7 @@ def test_thinking_or_generating_is_never_answered(monkeypatch):
 
 
 def test_delegated_video_keeps_waiting_after_a_progress_tool_and_finished_reply(monkeypatch):
-    from work_reply import chain_messages
+    from dola_pool.dialogue.work_reply import chain_messages
     working = bot('收到确认。视频已经在后台生成中，请稍等。', tool=True)
     message = chain_messages(working)[0]
     message['content_block'].append({'content': {'complex_task_block': {'thread_id': 'original-thread', 'status': 4}}})
@@ -679,7 +679,8 @@ def test_address_lookup_is_retried_after_the_video_exists(monkeypatch):
     monkeypatch.setattr(agent, "fetch_higher_bitrate_url", lookup)
     monkeypatch.setattr(agent, "_download", download)
     monkeypatch.setattr(agent.asyncio, "sleep", no_wait)
-    monkeypatch.setitem(sys.modules, "video_link", SimpleNamespace(enabled=lambda: False))
+    from dola_pool import media
+    monkeypatch.setattr(media, "video_link", SimpleNamespace(enabled=lambda: False), raising=False)
     assert _run(agent._deliver("acc1", "{}", "1", None))["local_path"] == "/tmp/x.mp4"
     assert len(calls) == 3
 
@@ -714,6 +715,18 @@ def test_giving_up_says_what_was_left_in_the_composer(monkeypatch):
     with pytest.raises(agent.PreSubmissionParametersError, match="输入框内容：一只橘猫"):
         _run(item.send(PROMPT))
     assert page.enters == 3
+
+
+@pytest.mark.parametrize(("module", "message"), [
+    (None, "未安装 CloakBrowser"),
+    (SimpleNamespace(), "无法加载 CloakBrowser"),
+])
+def test_work_browser_import_errors(monkeypatch, module, message):
+    agent = load_agent(monkeypatch)
+    monkeypatch.setitem(sys.modules, "cloakbrowser", module)
+    with pytest.raises(agent.PreSubmissionParametersError, match=message) as error:
+        _run(agent._launch_cloak("acc1", "/tmp/x"))
+    assert "deploy-cloak-requirements.txt" in str(error.value)
 
 
 def test_cloak_goes_through_the_local_relay_for_socks_auth(monkeypatch):

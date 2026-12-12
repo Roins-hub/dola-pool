@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import video_link
+from dola_pool.media import video_link
+from dola_pool.tasks.store import TaskStore
 from test_task_deadline import _run
 
 SIGNED = "https://v16-dola.dola.com/0123456789abcdef0123456789abcdef/{:08x}/video/tos/mya/x/y/?a=1&lr=unwatermarked"
@@ -41,7 +42,7 @@ def _stub_worker(monkeypatch, new_url):
     async def fetch(vm, account):
         calls.append((vm, account))
         return new_url
-    monkeypatch.setitem(sys.modules, "video_worker_ui", types.SimpleNamespace(fetch_higher_bitrate_url=fetch))
+    monkeypatch.setitem(sys.modules, "dola_pool.automation.video_worker_ui", types.SimpleNamespace(fetch_higher_bitrate_url=fetch))
     return calls
 
 
@@ -99,7 +100,6 @@ def test_failed_re_sign_keeps_serving_the_old_link(monkeypatch):
 
 def test_short_link_route_redirects_without_proxying(tmp_path, monkeypatch):
     import server
-    from store import TaskStore
     from fastapi.testclient import TestClient
     monkeypatch.setattr(server, "store", TaskStore(str(tmp_path / "tasks.db")))
     link = SIGNED.format(int(time.time()) + 5 * 3600)
@@ -119,7 +119,7 @@ def test_short_link_route_redirects_without_proxying(tmp_path, monkeypatch):
 def test_relay_route_preserves_range_and_uses_the_account_proxy(tmp_path, monkeypatch, method, status):
     import server
     from fastapi.testclient import TestClient
-    monkeypatch.setattr(server, "store", __import__("store").TaskStore(str(tmp_path / "tasks.db")))
+    monkeypatch.setattr(server, "store", TaskStore(str(tmp_path / "tasks.db")))
     link = SIGNED.format(int(time.time()) + 5 * 3600)
     server.store.create("video_relay1", "doubao-seedance-2.0-fast", "p", "16:9", 15,
                         account="acc154")
@@ -191,7 +191,7 @@ def test_relay_stops_before_connecting_when_account_proxy_is_unavailable(monkeyp
 
 
 def test_link_delivery_returns_without_downloading(monkeypatch):
-    from browser_feedback import emit
+    from dola_pool.automation.browser_feedback import emit
     from test_task_ui_regressions import load_worker_function
     import config
     monkeypatch.setattr(config, "VIDEO_DELIVERY", "link")

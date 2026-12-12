@@ -12,8 +12,8 @@ import httpx
 import pytest
 
 import config
-import object_storage as st
-from store import TaskStore
+from dola_pool.media import object_storage as st
+from dola_pool.tasks.store import TaskStore
 
 READY = {"endpoint": "https://acc.r2.cloudflarestorage.com", "region": "auto", "bucket": "media",
          "access_key_id": "AKID", "secret_access_key": "SECRET-1234", "public_base": "https://media.example.com",

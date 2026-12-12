@@ -8,8 +8,8 @@ import pytest
 import requests
 
 import config
-import doubao_gen as g
-from generation_errors import UpstreamReplyError, VideoSkillUnavailableError, WorkVideoMismatchError
+from dola_pool.generation import doubao_gen as g
+from dola_pool.dialogue.generation_errors import UpstreamReplyError, VideoSkillUnavailableError, WorkVideoMismatchError
 from test_doubao import FREE_ACCEPTED, _FakeDP, _gen, _pool, _run, _stubs
 
 
@@ -220,7 +220,7 @@ def test_recovery_rechecks_reference_and_ratio_without_sending(tmp_path, monkeyp
 
 
 def test_mismatching_clip_is_charged_once_and_retained_without_switch(tmp_path, monkeypatch):
-    import browser_pool
+    from dola_pool.scheduling import browser_pool
     _, pool = _pool(tmp_path, monkeypatch, dola=(), doubao=("db1", "db2"))
     for name in pool.accounts:
         pool.set_source(name, "cookie")
@@ -402,7 +402,7 @@ PNG_DATA_URL = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
 
 def test_fixed_account_test_uses_reference_images_and_removes_them(tmp_path, monkeypatch):
     from test_auto_recover import FakePool, _server
-    from media import materialize_data_urls
+    from dola_pool.media.references import materialize_data_urls
     pool = FakePool([])
     server = _server(tmp_path, monkeypatch, pool)
     monkeypatch.setattr(config, "REFERENCE_FILE_DIR", str(tmp_path / "refs"))

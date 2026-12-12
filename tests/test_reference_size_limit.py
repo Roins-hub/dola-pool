@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 import config
-import media
+from dola_pool.media import references as media
 
 
 @pytest.mark.parametrize('size', [16 * 1024 * 1024, 20 * 1024 * 1024, 20 * 1024 * 1024 + 1])

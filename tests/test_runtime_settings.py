@@ -7,8 +7,8 @@ import httpx
 import pytest
 
 import config
-import runtime_settings as rs
-from store import TaskStore
+from dola_pool.core import runtime_settings as rs
+from dola_pool.tasks.store import TaskStore
 
 
 @pytest.fixture(autouse=True)

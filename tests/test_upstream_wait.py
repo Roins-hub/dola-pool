@@ -15,17 +15,17 @@ import config
 
 
 def _stubs():
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError", "LoginExpiredError",
                 "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
     v.generate_video = lambda *a, **k: None
     v.resume_video = lambda *a, **k: None
-    sys.modules.setdefault("video_worker_ui", v)
+    sys.modules.setdefault("dola_pool.automation.video_worker_ui", v)
 
 
 _stubs()
-import pure_api_gen  # noqa: E402
+from dola_pool.generation import pure_api_gen  # noqa: E402
 from protocol import dola_pure_api  # noqa: E402
 
 REAL_ACK = [
@@ -141,6 +141,6 @@ def test_plus_upsell_alone_is_not_quota_exhausted():
 
 def test_quota_exceeded_failure_marks_account_daily_limited():
     """纯 API 报 quota_exceeded → 号池归为 daily（进冷却到额度重置，并立即换号）。"""
-    import browser_pool
+    from dola_pool.scheduling import browser_pool
     msg = f"acc3 出片未成功 status=quota_exceeded: {QUOTA_GONE}"
     assert browser_pool.classify_upstream_failure(msg) == "daily"

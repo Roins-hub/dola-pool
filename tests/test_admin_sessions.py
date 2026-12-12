@@ -9,7 +9,7 @@ import time
 import pytest
 from fastapi import HTTPException
 
-import user_store
+from dola_pool.identity import user_store
 from test_task_deadline import _run
 
 

@@ -1,7 +1,9 @@
 """非破坏 cookie 导入：验证失败保留 profile + 落盘 cookie_state.json（对齐 dola-pool-cookie）。"""
 from __future__ import annotations
 
+import asyncio
 import json
+from contextlib import closing
 import sys
 import types
 from pathlib import Path
@@ -10,7 +12,7 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _stubs():
+def _stubs(monkeypatch):
     def _mod(name):
         return types.ModuleType(name)
 
@@ -23,7 +25,7 @@ def _stubs():
         raise RuntimeError("stub")
     v.generate_video = _g
     v.resume_video = _r
-    sys.modules["video_worker_ui"] = v
+    monkeypatch.setitem(sys.modules, "dola_pool.automation.video_worker_ui", v)
 
 
     b = _mod("browser")
@@ -33,7 +35,7 @@ def _stubs():
     async def _login_fail(_name):
         return False
     b.check_login_state = _login_fail
-    sys.modules["browser"] = b
+    monkeypatch.setitem(sys.modules, "dola_pool.automation.browser", b)
 
     pr = _mod("patchright")
     pr_api = _mod("patchright.async_api")
@@ -78,16 +80,16 @@ def _stubs():
         return _FakeAsyncPlaywright()
 
     pr_api.async_playwright = _async_playwright
-    sys.modules["patchright"] = pr
-    sys.modules["patchright.async_api"] = pr_api
-    yield
+    monkeypatch.setitem(sys.modules, "patchright", pr)
+    monkeypatch.setitem(sys.modules, "patchright.async_api", pr_api)
 
 
 def test_verify_failure_keeps_profile_and_writes_state(tmp_path, monkeypatch):
     import config
-    import cookie_login
+    from dola_pool.identity import cookie_login
 
-    config.HEADLESS = True
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "HEADLESS", True)
     # 强制验证失败
     async def _check(name):
         return False
@@ -100,28 +102,20 @@ def test_verify_failure_keeps_profile_and_writes_state(tmp_path, monkeypatch):
         ]
     }
     accounts_dir = Path("accounts")
-    created_now = not accounts_dir.exists()
-    try:
-        result = __import__("asyncio").get_event_loop().run_until_complete(
+    with closing(asyncio.new_event_loop()) as loop:
+        result = loop.run_until_complete(
             cookie_login.import_cookie_account("accX", cookie_data, require_login=True)
         )
 
-        # 非破坏：profile 仍在
-        profile = accounts_dir / "accX"
-        assert profile.is_dir(), "验证失败不应删除 profile"
-        # 落盘 cookie_state.json
-        state_file = profile / "cookie_state.json"
-        assert state_file.exists()
-        state = json.loads(state_file.read_text(encoding="utf-8"))
-        assert state["source"] == "cookie"
-        assert state["cookies"]["sessionid"]["value"] == "sid-abc"
-        # 返回未验证 + 原因
-        assert result["verified"] is False
-        assert result["verify_error"]
-    finally:
-        # 清理，避免污染工作区：只删本次创建的 accounts 树
-        import shutil
-        if created_now and accounts_dir.exists():
-            shutil.rmtree(str(accounts_dir), ignore_errors=True)
-        else:
-            shutil.rmtree(str(accounts_dir / "accX"), ignore_errors=True)
+    # 非破坏：profile 仍在
+    profile = accounts_dir / "accX"
+    assert profile.is_dir(), "验证失败不应删除 profile"
+    # 落盘 cookie_state.json
+    state_file = profile / "cookie_state.json"
+    assert state_file.exists()
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["source"] == "cookie"
+    assert state["cookies"]["sessionid"]["value"] == "sid-abc"
+    # 返回未验证 + 原因
+    assert result["verified"] is False
+    assert result["verify_error"]

@@ -24,13 +24,13 @@ def _stubs():
 
     pa.async_playwright = _no
     sys.modules.setdefault("patchright.async_api", pa)
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
                 "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
     v.generate_video = _no
     v.resume_video = _no
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
     yield
 
 
@@ -44,9 +44,9 @@ def _run(coro):
 
 def _setup(tmp_path, monkeypatch, probe_map):
     """建 3 个账号 + server/browser_pool，把 hello_probe 换成按账号返回的假实现。"""
-    import browser_pool
+    from dola_pool.scheduling import browser_pool
     import server as server_mod
-    import store as store_mod
+    from dola_pool.tasks import store as store_mod
 
     monkeypatch.setattr(config, "POOL_DB_PATH", str(tmp_path / "pool.db"))
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "tasks.db"))

@@ -1,5 +1,4 @@
-# Optional browser backend for strict Dola Cookie isolation.
-# Install only when DOLA_COOKIE_RUNTIME=cloak; the default pure API/Doubao image
-# should not pull this dependency.
-# 0.7 起下载内核要授权码（CLOAKBROWSER_LICENSE_KEY）；0.6.3 不需要，线上验证可用。
+# 工作模式和 DOLA_COOKIE_RUNTIME=cloak 使用的可选依赖。
 cloakbrowser==0.6.3
+# 0.6.3 依赖 playwright._impl._js_handle，Playwright 1.66.0 中该模块已缺失。
+playwright==1.60.0

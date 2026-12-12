@@ -1,5 +1,5 @@
 """浏览器参考图上传：字节图片上传服务器直连，其余流量仍走账号代理。"""
-import browser
+from dola_pool.automation import browser
 import config
 
 

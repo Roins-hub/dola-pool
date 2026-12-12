@@ -16,7 +16,7 @@ import config
 @pytest.fixture(autouse=True)
 def _stubs():
     """与 test_concurrency / test_quota_reset 同一套桩，避免依赖 patchright 与真实上游。"""
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
                 "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
@@ -26,7 +26,7 @@ def _stubs():
 
     v.generate_video = _gen
     v.resume_video = _gen
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
 
     yield
 
@@ -40,7 +40,7 @@ def _run(coro):
 
 
 def _pool(tmp_path, monkeypatch, names=("acc1", "acc2")):
-    import browser_pool
+    from dola_pool.scheduling import browser_pool
 
     monkeypatch.setattr(config, "POOL_DB_PATH", str(tmp_path / "pool.db"))
     # 固定每日上限 4 点：别的用例会改全局 DAILY_LIMIT（test_db_lock_leak 设 99），

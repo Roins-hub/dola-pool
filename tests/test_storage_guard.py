@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 import config
-import store as store_mod
+from dola_pool.tasks import store as store_mod
 
 
 def _store(tmp_path) -> store_mod.TaskStore:
@@ -91,12 +91,12 @@ def test_prune_downloads_drops_oldest(tmp_path, monkeypatch):
     sys.modules.setdefault("patchright", pr)
     sys.modules.setdefault("patchright.async_api", pa)
 
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError", "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
     v.generate_video = _no_playwright
     v.resume_video = _no_playwright
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
 
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "tasks.db"))
     monkeypatch.setattr(config, "POOL_DB_PATH", str(tmp_path / "pool.db"))

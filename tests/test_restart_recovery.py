@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 
 import config
-import store as store_mod
+from dola_pool.tasks import store as store_mod
 
 
 def _store(tmp_path) -> store_mod.TaskStore:
@@ -98,13 +98,13 @@ def test_watchdog_spares_just_requeued_task(tmp_path, monkeypatch):
 
     pa.async_playwright = _no_playwright
     sys.modules.setdefault("patchright.async_api", pa)
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError", "LoginExpiredError",
                 "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (), {}))
     v.generate_video = _no_playwright
     v.resume_video = _no_playwright
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
 
     import server
 

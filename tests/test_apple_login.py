@@ -12,7 +12,7 @@ from test_task_deadline import _run
 
 
 def test_challenge_is_single_use_and_never_publishes_the_code():
-    from apple_login import AppleLoginControl
+    from dola_pool.identity.apple_login import AppleLoginControl
     updates = []
 
     async def scenario():
@@ -37,7 +37,7 @@ def test_challenge_is_single_use_and_never_publishes_the_code():
 
 
 def test_cancel_clears_an_unanswered_challenge():
-    from apple_login import AppleLoginControl
+    from dola_pool.identity.apple_login import AppleLoginControl
 
     async def scenario():
         control = AppleLoginControl(lambda **fields: None)
@@ -51,7 +51,7 @@ def test_cancel_clears_an_unanswered_challenge():
 
 
 def test_credentials_only_go_to_https_apple_domains():
-    from apple_login import apple_host, apple_form
+    from dola_pool.identity.apple_login import apple_host, apple_form
     for url in ("https://appleid.apple.com/auth/authorize", "https://idmsa.apple.com/appleauth/auth"):
         assert apple_host(url)
     for url in ("http://appleid.apple.com", "https://appleid.apple.com.evil.test", "https://dola.com"):
@@ -100,7 +100,7 @@ class Form:
         self.step, self.values = 0, {}
 
     def locator(self, selector):
-        from apple_login import CODE_SELECTOR
+        from dola_pool.identity.apple_login import CODE_SELECTOR
         if "role=" in selector:
             return Items()
         if selector == CODE_SELECTOR:
@@ -118,7 +118,7 @@ class Form:
 
 
 def test_apple_credentials_code_and_first_consent_complete_in_order(monkeypatch):
-    import apple_login as apple
+    from dola_pool.identity import apple_login as apple
     form, stages, prompts = Form(), [], []
     async def cookies(*args):
         return [{"name": "sessionid", "value": "test-session"}] if form.step >= 3 else []
@@ -139,7 +139,7 @@ def test_apple_credentials_code_and_first_consent_complete_in_order(monkeypatch)
 
 
 def test_code_auto_submit_can_close_the_apple_frame(monkeypatch):
-    import apple_login as apple
+    from dola_pool.identity import apple_login as apple
     form = Form()
     form.step = 1
     form.is_detached = lambda: True
@@ -155,8 +155,8 @@ def srv(tmp_path, monkeypatch):
     import server
     monkeypatch.setattr(server, "_admin_auth", lambda key: None)
     monkeypatch.setattr(server, "JOBS", {})
-    monkeypatch.setattr(server, "APPLE_LOGINS", {})
-    monkeypatch.setattr(server, "APPLE_ADD_TASKS", {})
+    monkeypatch.setattr(server, "LOGIN_CONTROLS", {})
+    monkeypatch.setattr(server, "LOGIN_TASKS", {})
     monkeypatch.setattr(server, "ADD_ACCOUNT_SEM", asyncio.Semaphore(1))
     monkeypatch.setattr(server, "ADD_SEM_HOLDER", {"what": ""})
     monkeypatch.setattr(server, "validate_proxy_ids", lambda ids: ids)
@@ -177,27 +177,30 @@ def test_apple_job_binds_the_proxy_before_opening_the_browser(srv, monkeypatch):
         control.update(stage="等待验证码")
         events.append(("apple", name))
     monkeypatch.setattr(server, "apple_login_flow", flow)
-    _run(server._run_add_job("new_apple", "example@test.invalid", "test-password", "",
-                             proxy_id="p1", login_method="apple"))
+    async def add():
+        await server.admin_account_add(server.AccountAdd(name="new_apple", email="example@test.invalid",
+            password="test-password", login_method="apple", proxy_id="p1"))
+        await server.LOGIN_TASKS["new_apple"]
+    _run(add())
     assert server.JOBS["new_apple"]["status"] == "success"
     assert ("source", "apple") in events
-    assert not server.APPLE_LOGINS and not server.ADD_SEM_HOLDER["what"]
+    assert not server.LOGIN_CONTROLS and not server.ADD_SEM_HOLDER["what"]
     assert "test-password" not in json.dumps(server.JOBS)
 
 
 def test_add_accepts_apple_without_saving_credentials(srv, monkeypatch):
     server, events = srv
     received = []
-    async def flow(*args, **kwargs):
-        received.append(kwargs)
-    monkeypatch.setattr(server, "_run_add_job", flow)
+    async def flow(self, req, provider):
+        received.append((req.login_method, provider.key))
+    monkeypatch.setattr(server.LoginService, "run", flow)
     async def scenario():
         result = await server.admin_account_add(server.AccountAdd(name="new_apple", email="example@test.invalid",
             password="test-password", login_method="apple", proxy_id="p1"))
         await asyncio.sleep(0)
         return result
     assert _run(scenario())["job"] == "running"
-    assert received[0]["login_method"] == "apple"
+    assert received[0] == ("apple", "apple")
     assert "test-password" not in json.dumps(server.JOBS)
 
 
@@ -211,10 +214,10 @@ def test_apple_requires_its_own_proxy(srv):
 
 def test_answer_endpoint_is_authenticated_and_does_not_return_secrets(srv, monkeypatch):
     server, _ = srv
-    from apple_login import AppleLoginControl
+    from dola_pool.identity.apple_login import AppleLoginControl
     control = AppleLoginControl(lambda **kw: None)
     control.challenge_id, control.kind = "current", "code"
-    server.APPLE_LOGINS["new_apple"] = control
+    server.LOGIN_CONTROLS["new_apple"] = control
     server.JOBS["new_apple"] = {"status": "running", "source": "apple"}
     denied = []
     def auth(key):
@@ -237,15 +240,16 @@ def test_cancel_while_waiting_clears_the_job_and_releases_the_queue(srv, monkeyp
         entered.set()
         await control.ask("code", "等待验证码", 30)
     monkeypatch.setattr(server, "apple_login_flow", flow)
+    monkeypatch.setattr(server, "bind_selected_proxy", lambda *args: None)
+    monkeypatch.setattr(server, "set_account_proxy", lambda *args: None)
     async def scenario():
-        task = asyncio.create_task(server._run_add_job("new_apple", "example@test.invalid", "test-password", "",
-                                                      login_method="apple"))
-        server.APPLE_ADD_TASKS["new_apple"] = task
+        await server.admin_account_add(server.AccountAdd(name="new_apple", email="example@test.invalid",
+            password="test-password", login_method="apple", proxy_id="p1"))
         await entered.wait()
         await asyncio.sleep(0)
         await server.admin_apple_cancel("new_apple")
     _run(scenario())
-    assert not server.APPLE_LOGINS and not server.APPLE_ADD_TASKS and not server.ADD_ACCOUNT_SEM.locked()
+    assert not server.LOGIN_CONTROLS and not server.LOGIN_TASKS and not server.ADD_ACCOUNT_SEM.locked()
     assert server.JOBS["new_apple"]["status"] == "failed" and not server.JOBS["new_apple"]["challenge"]
 
 
@@ -259,7 +263,7 @@ def test_apple_source_is_not_automatically_relogged_through_google(srv, monkeypa
 
 
 def test_session_snapshot_keeps_cookie_attributes_and_does_not_restore_a_logout(tmp_path):
-    from browser import _materialize_apple_session
+    from dola_pool.automation.browser import _materialize_apple_session
     snapshot = tmp_path / ".apple-session-cookies.json"
     cookie = {"name": "sessionid", "value": "test-session", "domain": ".dola.com", "path": "/",
               "httpOnly": True, "secure": True, "sameSite": "Lax", "expires": -1}
@@ -285,7 +289,7 @@ def test_session_snapshot_keeps_cookie_attributes_and_does_not_restore_a_logout(
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
 def test_profile_only_enters_the_pool_after_a_completed_login(tmp_path, monkeypatch, outcome):
-    import apple_login as apple
+    from dola_pool.identity import apple_login as apple
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(apple.proxy_store, "get_account_proxy", lambda name: {"enabled": True})
     monkeypatch.setattr(apple, "http_proxy", lambda name: "http://127.0.0.1:12345")
@@ -349,41 +353,42 @@ def test_panel_apple_otp_flow_handles_stale_results_and_closes_cleanly():
     if not node:
         pytest.skip("node required")
     html = (Path(__file__).resolve().parents[1] / "web/index.html").read_text(encoding="utf-8")
-    start = html.index("let appleProgressTimer=")
+    start = html.index("const loginForms=")
     end = html.index("/* ---- 代理管理 ---- */", start)
     code = html[start:end]
     script = r'''
 const assert=require('assert');
 let dialogEpoch=1,job={status:'running',stage:'等待验证码',challenge:{id:'first',kind:'code'}},posted=[];
 let addProxyLoading=false,addProxyError=false,singleAddProxy='p1';
-const nodes={};
-for(const name of ['appleStage','appleCode','appleCodeBox','appleContinue','appleCancel','appleFeedback'])nodes['#'+name]={value:'',hidden:false,textContent:'',disabled:false};
-const q=s=>nodes[s],refresh=()=>{},alert=()=>{},showDlg=()=>{dialogEpoch++;stopAppleProgress();};
+let addSite='dola',addMode='apple',loginPlatforms={dola:{methods:{apple:{form:'apple',requires_proxy:true}}}};
+const nodes={'#dlg .row .btn-p':{},'#loginClose':{}};
+for(const name of ['loginStage','loginCode','loginCodeBox','loginContinue','loginCancel','loginFeedback'])nodes['#'+name]={value:'',hidden:false,textContent:'',disabled:false};
+const q=s=>nodes[s],refresh=()=>{},alert=()=>{},showDlg=()=>{dialogEpoch++;stopLoginProgress();};
 let api=async(url,opts)=>{if(!opts)return {jobs:{acc1:job}};posted.push(opts.body);return {ok:true};};
 ''' + code + r'''
 (async()=>{
- appleProgressName='acc1';await pollAppleProgress(1);clearTimeout(appleProgressTimer);
- assert.equal(appleChallengeId,'first');assert.equal(q('#appleCodeBox').hidden,false);
- q('#appleCode').value='654321';await submitAppleAnswer();
- assert.deepEqual(posted,[{challenge_id:'first',code:'654321'}]);assert.equal(q('#appleCode').value,'');
- job.challenge={id:'second',kind:'code'};await pollAppleProgress(1);clearTimeout(appleProgressTimer);
- q('#appleCode').value='111111';job.challenge={id:'third',kind:'continue'};
- await pollAppleProgress(1);clearTimeout(appleProgressTimer);
- assert.equal(q('#appleCode').value,'');assert.equal(q('#appleContinue').hidden,false);
- await submitAppleAnswer();assert.equal(posted[1].code,'');
- stopAppleProgress();assert.equal(appleProgressName,'');assert.equal(appleChallengeId,'');
+ loginProgressName='acc1';await pollLoginProgress(1);clearTimeout(loginProgressTimer);
+ assert.equal(loginChallengeId,'first');assert.equal(q('#loginCodeBox').hidden,false);
+ q('#loginCode').value='654321';await submitLoginAnswer();
+ assert.deepEqual(posted,[{challenge_id:'first',code:'654321'}]);assert.equal(q('#loginCode').value,'');
+ job.challenge={id:'second',kind:'code'};await pollLoginProgress(1);clearTimeout(loginProgressTimer);
+ q('#loginCode').value='111111';job.challenge={id:'third',kind:'continue'};
+ await pollLoginProgress(1);clearTimeout(loginProgressTimer);
+ assert.equal(q('#loginCode').value,'');assert.equal(q('#loginContinue').hidden,false);
+ await submitLoginAnswer();assert.equal(posted[1].code,'');
+ stopLoginProgress();assert.equal(loginProgressName,'');assert.equal(loginChallengeId,'');
  Object.assign(nodes,{'#f_name':{value:'acc1'},'#f_email':{value:'example@test.invalid'},'#f_pass':{value:'test-password'}});
  let finish;
  api=()=>new Promise(resolve=>{finish=resolve;});
- const pending=submitAddApple();dialogEpoch++;finish({ok:true});await pending;
- assert.equal(appleProgressName,'');
+ const pending=submitAddAccount();dialogEpoch++;finish({ok:true});await pending;
+ assert.equal(loginProgressName,'');
 })().catch(e=>{console.error(e);process.exit(1)});
 '''
     subprocess.run([node, "-e", script], check=True, capture_output=True, timeout=15)
 
 
 def test_saved_apple_account_also_stops_when_its_proxy_binding_is_missing(tmp_path, monkeypatch):
-    import browser
+    from dola_pool.automation import browser
     monkeypatch.chdir(tmp_path)
     profile = tmp_path / "accounts/old_apple"
     profile.mkdir(parents=True)

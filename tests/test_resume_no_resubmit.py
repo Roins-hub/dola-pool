@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from dola_pool.media import metadata
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import config
@@ -28,13 +30,13 @@ def _stubs():
 
     pa.async_playwright = _no
     sys.modules.setdefault("patchright.async_api", pa)
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
                 "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
     v.generate_video = _no
     v.resume_video = _no
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
     yield
 
 
@@ -75,7 +77,7 @@ class FakePool:
 
 def _server(tmp_path, monkeypatch, pool, conversation="conv48", account="acc48", duration=30):
     import server as server_mod
-    import store as store_mod
+    from dola_pool.tasks import store as store_mod
     monkeypatch.setattr(config, "DOWNLOAD_DIR", str(tmp_path / "dl"))
     monkeypatch.setattr(config, "PUBLIC_BASE", "https://example.com")
     monkeypatch.setattr(config, "RECOVER_TIMEOUT_SECONDS", 600)
@@ -92,7 +94,7 @@ def _server(tmp_path, monkeypatch, pool, conversation="conv48", account="acc48",
         rerun.append(a[0])
 
     monkeypatch.setattr(server_mod, "_run_task", fake_run_task)
-    monkeypatch.setattr(server_mod, "_video_metadata",
+    monkeypatch.setattr(metadata, "video_metadata",
                         lambda path, d, r: {"video_duration": 30.08, "video_width": 1280, "video_height": 720})
     return server_mod, rerun
 
@@ -169,7 +171,7 @@ def test_watch_hands_over_to_background_recovery_at_deadline(tmp_path, monkeypat
 
 def test_30s_first_segment_timeout_is_a_wait_timeout(tmp_path, monkeypatch):
     """30 秒第 1 段等到上限 dola 还没出片：抛 TimeoutError（号池不换号重提，服务端转后台取回）。"""
-    import pure_api_gen
+    from dola_pool.generation import pure_api_gen
 
     class D:
         BASE = "https://www.dola.com"

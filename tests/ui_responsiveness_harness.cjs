@@ -11,7 +11,7 @@ function node(selector) {
 const requests = [];
 const timers = [];
 const ctx = vm.createContext({
-  console, localStorage:{getItem:()=>'',setItem(){}},
+  console, URL, URLSearchParams, localStorage:{getItem:()=>'',setItem(){}},
   document:{querySelector:node,getElementById:id=>node('#'+id),querySelectorAll:()=>[]},
   setInterval(){},clearInterval(){},setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout(){},
   fetch:(path,options)=>new Promise((resolve,reject)=>requests.push({path,options,resolve,reject})),
@@ -50,13 +50,16 @@ const reply = (index,data,status=200) => requests[index].resolve({ok:status===20
   reply(2,{});reply(3,{});await Promise.all([w1,w2]);
   assert.equal(node('#requestStatus').hidden,true);
 
+  execute('loginPlatforms='+process.argv[3]);
   const loading=execute('openAddAccount()');
   assert.equal(node('#dlg').style.display,'flex');
   assert(node('#dlgBox').innerHTML.includes('正在加载代理列表'));
   assert(node('#dlgBox').innerHTML.includes('disabled'));
   node('#f_email').value='still-typing@example.test';
-  reply(4,{proxies:[{id:'p1',name:'Proxy one',enabled:true}]});await loading;
+  reply(4,{default_proxy:'http://example.invalid:7890',proxies:[{id:'p1',name:'Proxy one',enabled:true}]});await loading;
   assert(node('#dlg [data-add-proxy]').innerHTML.includes('Proxy one'));
+  assert(node('#dlg [data-add-proxy]').innerHTML.includes('默认代理（DOLA_PROXY）'));
+  assert(!node('#dlg [data-add-proxy]').innerHTML.includes('example.invalid'));
   assert.equal(node('#f_email').value,'still-typing@example.test');
   assert.equal(node('#dlg .row .btn-p').disabled,false);
 
@@ -74,5 +77,91 @@ const reply = (index,data,status=200) => requests[index].resolve({ok:status===20
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(node('#dlg .row .btn-p').disabled,false);
   assert.equal(node('#requestStatus').hidden,true);
+
+  const dialog=()=>node('#dlgBox').innerHTML;
+  node('#f_site').focus=()=>{};
+  const opening=execute('openAddAccount()');
+  assert.match(dialog(),/Google 登录[\s\S]*Apple 登录[\s\S]*Cookie 导入/);
+  assert(!dialog().includes('扫码登录'));
+  node('#f_name').value='my_account';
+  execute("setAddSite('doubao')");
+  reply(8,{proxies:[]});await opening;
+  assert(node('#dlg [data-add-proxy]').innerHTML.includes('服务主机直连'));
+  assert.match(dialog(),/扫码登录[\s\S]*Cookie 导入/);
+  assert(!/Google|Apple|f_pass|f_cookies/.test(dialog()));
+  assert.equal(node('#f_name').value,'my_account');
+  execute("setAddMode('cookie')");
+  assert.match(dialog(),/豆包（Doubao）导出/);
+  execute("setAddMode('qr');refresh=()=>{}");
+  const start=execute('submitAddAccount()');
+  assert.deepStrictEqual(JSON.parse(requests[9].options.body),
+    {site:'doubao',login_method:'qr',name:'my_account',proxy_id:null});
+  reply(9,{job:'running'});await start;
+  assert(dialog().includes('正在读取登录进度'));
+  reply(10,{jobs:{my_account:{status:'success',verified:false}}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert(node('#loginStage').textContent.includes('尚未验证'));
+  execute("setAddSite('dola')");
+  assert.match(dialog(),/Google 邮箱/);
+  execute('openAddProxy()');
+  assert.match(dialog(),/1024Proxy 白名单/);
+  const link='https://white.1024proxy.com/white/api?region=Rand&num=1&time=10&format=1&type=txt';
+  const defaults=execute('WHITE_DEFAULTS');
+  for(const key of ['region','num','time','type'])node('#white_'+key).value=defaults[key];
+  node('#f_ppreset').value='1024proxy';
+  node('#f_pprotocol').value='http';
+  node('#white_interval').value='60';
+  node('#whiteProxy').querySelectorAll=()=>[];
+  execute('onProxyPresetChange()');
+  assert.equal(node('#white_link').textContent,link);
+  assert.equal(node('#customProxy').hidden,true);
+  assert.equal(execute(`whitePresetParams("${link}&token=extra")`),null);
+  assert.equal(execute(`whitePresetParams("${link.replace('time=10','time=121')}")`),null);
+  assert.equal(execute(`whitePresetParams("${link.replace('num=1','num=0')}")`),null);
+  assert.equal(requests.length,11);
+  execute('loadProxies=()=>{}');
+  const saving=execute("submitProxy('')");
+  assert.deepStrictEqual(JSON.parse(requests[11].options.body),{
+    name:'1024Proxy',protocol:'http',remark:'',mode:'extract',extract_url:link,extract_interval:60,
+  });
+  reply(11,{});await saving;
+  node('#white_type').value='json';
+  node('#white_time').value='30';
+  const edited=execute('whitePresetParams(whitePresetUrl())');
+  assert.equal(edited.type,'json');
+  assert.equal(edited.time,'30');
+  assert.match(dialog(),/快代理 · 私密代理/);
+  node('#f_ppreset').value='kdl';
+  node('#kdl_sign').value='token';
+  execute('onProxyPresetChange()');
+  assert.equal(node('#whiteProxy').hidden,true);
+  assert.equal(node('#kdlProxy').hidden,false);
+  assert.equal(node('#f_pname').value,'快代理');
+  node('#kdl_secret').value='old-token';
+  node('#kdl_sign').value='hmacsha1';
+  execute('updateKdlAuth()');
+  assert.equal(node('#kdl_secret').value,'');
+  assert.equal(node('#kdl_secret').required,true);
+  node('#kdl_id').value='test-order';
+  node('#kdl_secret').value='test-key';
+  node('#kdl_num').value='2';
+  node('#kdl_interval').value='60';
+  node('#kdl_format').value='json';
+  node('#kdl_carrier').value='0';
+  node('#kdl_auth').value='account';
+  node('#kdlProxy').querySelectorAll=()=>[];
+  const kdlSaving=execute("submitProxy('')");
+  assert.equal(requests[12].options.method,'GET');
+  reply(12,{kdl_supported:true});
+  await new Promise(resolve=>setImmediate(resolve));
+  const kdlBody=JSON.parse(requests[13].options.body);
+  assert.equal(kdlBody.kdl.sign_type,'hmacsha1');
+  assert.equal(kdlBody.kdl.f_auth,true);
+  assert.equal(kdlBody.kdl.num,2);
+  assert.equal(kdlBody.extract_url,undefined);
+  reply(13,{});await kdlSaving;
+  const oldServer=execute("submitProxy('')");
+  reply(14,{proxies:[]});await oldServer;
+  assert.equal(requests.length,15);
   console.log('local controls, pending GET deduplication, immediate dialogs, input preservation, stale response and retry: passed');
 })().catch(e=>{console.error(e);process.exit(1)});

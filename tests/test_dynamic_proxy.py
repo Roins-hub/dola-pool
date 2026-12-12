@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 
 import config
-import pool as pool_mod
-import proxy_store
-from pool import AccountConfig, AccountPool
+from dola_pool.scheduling import pool as pool_mod
+from dola_pool.network import proxy_store
+from dola_pool.scheduling.pool import AccountConfig, AccountPool
 
 
 @pytest.fixture(autouse=True)

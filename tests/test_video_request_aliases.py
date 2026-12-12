@@ -24,7 +24,7 @@ def _stubs():
     sys.modules.setdefault("patchright", pr)
     sys.modules.setdefault("patchright.async_api", pa)
 
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError", "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
 
@@ -36,7 +36,7 @@ def _stubs():
 
     v.generate_video = _gen
     v.resume_video = _resume
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
 
     yield
 

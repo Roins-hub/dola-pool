@@ -1,0 +1,115 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "dola-pool 架构导览",
+  "description": "从 FastAPI 入口跟踪视频任务，理解账号调度、生成分流、结果交付和恢复，再对照图片与管理面板。",
+  "steps": [
+    {
+      "file": "server.py",
+      "line": 167,
+      "title": "从应用入口看全局",
+      "description": "`server:app` 是本地脚本和容器的共同入口。向下看 `store` 和 `pool` 两个实例，前者保存任务，后者调度账号。根路径的静态面板在文件末尾挂载。"
+    },
+    {
+      "file": "server.py",
+      "line": 1140,
+      "title": "启动时恢复现场",
+      "description": "`resume_incomplete_tasks` 应用保存的设置，恢复未完成任务，并启动巡检、超分、转存等后台循环。视频任务的执行依赖进程内协程，跨重启的信息来自 SQLite。"
+    },
+    {
+      "file": "server.py",
+      "line": 1415,
+      "title": "跟随一次视频请求",
+      "description": "`POST /v1/videos` 返回 202。它复用 `create_video` 的鉴权和参数解析。Ark 接口有自己的解析函数，最终也进入 `_submit_task`。"
+    },
+    {
+      "file": "server.py",
+      "line": 1422,
+      "title": "找到视频协议的汇合点",
+      "description": "`_submit_task` 校验模型、时长和参考图，计算超分计划。沿 `store.create` 往下看，任务持久化后才会创建 `_run_task` 协程并返回 `queued`。"
+    },
+    {
+      "file": "dola_pool/api/validation.py",
+      "line": 52,
+      "title": "检查模型和时长规则",
+      "description": "接口模型放在 schemas.py 和 admin_schemas.py。parsing.py 提取请求字段，validation.py 检查模型和时长。计费和派单门槛由 scheduling/quota.py 计算。"
+    },
+    {
+      "file": "dola_pool/tasks/store.py",
+      "line": 239,
+      "title": "分清入队和执行",
+      "description": "`TaskStore.create` 检查配额和待处理任务上限，写入任务记录。要查谁真正启动生成，回到 `server.py` 的 `_run_task`。"
+    },
+    {
+      "file": "server.py",
+      "line": 391,
+      "title": "追踪排队状态",
+      "description": "`_run_task` 等待 API Key 的并发名额，准备参考图，再将回调传给账号池。注意 `on_account_try` 才把任务改成 `processing`，`on_conversation_id` 记录上游会话。"
+    },
+    {
+      "file": "dola_pool/scheduling/browser_pool.py",
+      "line": 2467,
+      "title": "查看账号如何分配",
+      "description": "`BrowserPool.generate_video` 管理全局并发、候选账号、账号锁和重试。分段工作任务在进入普通流程前转去 `generate_work_pair`。"
+    },
+    {
+      "file": "dola_pool/generation/sites.py",
+      "line": 43,
+      "title": "区分模型和站点",
+      "description": "`site_for_model` 按模型表识别豆包视频，兼容别名不能只看前缀。图片使用本文件下方独立的 `IMAGE_MODELS` 表。"
+    },
+    {
+      "file": "dola_pool/scheduling/browser_pool.py",
+      "line": 554,
+      "title": "核对候选顺序",
+      "description": "`_ordered_candidates` 在基础排序上应用额度组优先级。工作模式还会调整顺序。`pool.py` 提供共享引擎，最终筛选仍在 `BrowserPool` 中。"
+    },
+    {
+      "file": "dola_pool/scheduling/browser_pool.py",
+      "line": 1942,
+      "title": "定位实际生成入口",
+      "description": "`_generate_effective` 结合站点、执行模式和账号状态分流。普通豆包调用 `doubao_gen.py`，工作模式进入 `video_worker_agent.py`，普通 Dola 分别走 `pure_api_gen.py` 或 `video_worker_ui.py`。"
+    },
+    {
+      "file": "protocol/doubao_site.py",
+      "line": 33,
+      "title": "辨认共享协议实现",
+      "description": "`load` 从 `dola_pure_api.py` 加载独立模块实例并配置豆包站点参数。修改底层协议逻辑时要检查两个站点，单站点参数则在此核对。"
+    },
+    {
+      "file": "dola_pool/tasks/results.py",
+      "line": 18,
+      "title": "回到生成结果",
+      "description": "`_completion_fields` 将本地文件或短链接整理为任务字段，多条结果会逐条处理。再看 `_client_video` 如何决定对外返回什么。"
+    },
+    {
+      "file": "server.py",
+      "line": 1720,
+      "title": "解释客户看到的状态",
+      "description": "自动超分期间，库里原片已经 `completed`，客户端仍可能看到 `processing`。查询和下载入口都使用这段逻辑。"
+    },
+    {
+      "file": "dola_pool/tasks/store.py",
+      "line": 652,
+      "title": "检查重启边界",
+      "description": "`recover_runtime_jobs` 将运行中任务退回队列。启动流程再按账号与会话是否齐全，在续查原会话和重新调度之间分流。超时后的后台追踪另看 `server.py` 的 `_maybe_start_recovery`。"
+    },
+    {
+      "file": "server.py",
+      "line": 2234,
+      "title": "对照图片请求",
+      "description": "生图和编辑共用 `_generate_images`。它等待 `pool.generate_image` 返回后直接组装响应，排查图片超时应从这里检查，视频状态表不能反映该请求进度。"
+    },
+    {
+      "file": "web/index.html",
+      "line": 4546,
+      "title": "从面板反查后端",
+      "description": "`loadTasks` 通过 `api` 读取 `/api/admin/tasks`。对照 `server.py` 的 `admin_tasks` 和 `get_video`，分别核对面板与客户接口的数据。"
+    },
+    {
+      "file": "tests/test_resume_no_resubmit.py",
+      "line": 110,
+      "title": "用回归用例验证理解",
+      "description": "从已有会话的重启用例开始，再阅读同文件缺少会话的用例。运行 `python -m pytest -q tests/test_resume_no_resubmit.py` 可验证两种行为。"
+    }
+  ]
+}

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 import config
-import work_reply
+from dola_pool.dialogue import work_reply
 from test_doubao import _pool
 from test_task_deadline import _run
 from test_work_execution import api_server
@@ -95,7 +95,7 @@ def test_chat_reports_locked_accounts_instead_of_waiting_for_a_work_only_one(tmp
 
 
 def test_chat_sent_directly_to_a_work_only_account_stops_before_sending(tmp_path, monkeypatch):
-    from generation_errors import PreSubmissionParametersError
+    from dola_pool.dialogue.generation_errors import PreSubmissionParametersError
     _module, bp = _pool(tmp_path, monkeypatch, dola=(), doubao=("db1",))
     _set_type(bp, "db1", "work")
     with pytest.raises(PreSubmissionParametersError, match="没有普通模式"):
@@ -135,7 +135,7 @@ def test_strict_isolation_still_serialises_accounts_on_the_direct_egress(tmp_pat
 
 @pytest.fixture
 def proxy_db(tmp_path, monkeypatch):
-    import proxy_store
+    from dola_pool.network import proxy_store
     monkeypatch.setattr(proxy_store, "DB_PATH", tmp_path / "proxies.db")
     return proxy_store
 
@@ -156,7 +156,7 @@ def test_binding_disabled_separates_no_binding_from_a_disabled_one(proxy_db):
 
 @pytest.mark.parametrize("isolate", [True, False])
 def test_browser_proxy_uses_the_default_route_only_when_nothing_is_bound(monkeypatch, isolate):
-    import account_transport as t
+    from dola_pool.network import account_transport as t
     monkeypatch.setattr(t.config, "ISOLATE_SHARED_EGRESS", isolate)
     monkeypatch.setattr(t.proxy_store, "get_account_proxy", lambda name: None)
     monkeypatch.setattr(t.proxy_store, "binding_disabled", lambda name: False)
@@ -287,7 +287,7 @@ def test_reported_mode_is_the_one_actually_used(tmp_path, monkeypatch, row, expe
 
 def test_fixed_account_test_rejects_chat_on_a_work_account(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    import sites
+    from dola_pool.generation import sites
     server = api_server(tmp_path, monkeypatch)
     monkeypatch.setattr(server, "_admin_auth", lambda key: "owner")
     monkeypatch.setattr(server, "TEST_JOBS", {})

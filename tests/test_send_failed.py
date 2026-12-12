@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import video_worker_ui as ui   # 收集阶段导入真模块：其他测试会把它换成桩
-from browser_feedback import BrowserReplies, stream_outcome
+from dola_pool.automation import video_worker_ui as ui   # 收集阶段导入真模块：其他测试会把它换成桩
+from dola_pool.automation.browser_feedback import BrowserReplies, stream_outcome
 
 URL = "https://www.dola.com/chat/completion"
 

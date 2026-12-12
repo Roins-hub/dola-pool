@@ -369,7 +369,7 @@ select:disabled{cursor:not-allowed;opacity:.6}
 .combo-list{position:fixed;z-index:120;overflow-y:auto;padding:4px;background:var(--surface);border:1px solid var(--border);
   border-radius:8px;box-shadow:var(--float);overscroll-behavior:contain}
 .combo-list[hidden]{display:none}
-#appleContinue[hidden],#appleCancel[hidden]{display:none}
+#loginContinue[hidden],#loginCancel[hidden]{display:none}
 .combo-opt{padding:7px 10px;border-radius:5px;font-size:13.5px;color:var(--text);cursor:pointer;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
 .combo-opt.active{background:var(--hover)}
@@ -682,6 +682,16 @@ input[type=checkbox]:active{transform:scale(.88)}
 .dialog .label-row a{font-weight:400;font-size:12.5px}
 .dialog input{width:100%;padding:0 12px;font-size:14px;height:36px}
 .dialog input[type=radio],.dialog input[type=checkbox]{width:auto;padding:0;flex:none;margin:0;height:auto}
+.dialog .box:has(#f_ppreset){width:500px}
+.dialog .box:has([data-dlg="nodes"]){width:820px}
+#nodeNotice:not(:empty){background:var(--raised);color:var(--text);padding:10px 12px;border-radius:8px;overflow-wrap:anywhere}
+.dialog .box:has(#f_ppreset) label{margin-top:10px}
+.dialog .box:has(#f_ppreset) .ptabs{margin-bottom:4px}
+.proxy-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.proxy-grid select{width:100%;height:36px;padding:0 10px;font-size:14px}
+.white-sticky{font-size:13px;line-height:18px;padding:9px 0;color:var(--muted)}
+#white_link{display:block;padding:10px 12px;margin-bottom:8px;border-radius:8px;background:var(--raised);font:12px/1.5 var(--mono);overflow-wrap:anywhere;user-select:all}
+#whiteProxy .tiny{line-height:1.6}
 .proxy-password{display:flex;align-items:center;gap:6px}
 .proxy-password input{min-width:0;flex:1}
 .proxy-password .btn{flex:none}
@@ -1035,7 +1045,7 @@ let autoRefresh=true, curTab='dash', timer=null;
 function q(s){return document.querySelector(s);}
 let dialogEpoch=0;
 function show(id){document.getElementById(id).style.display='flex';}
-function hide(id){if(id==='dlg'){dialogEpoch++;stopAppleProgress();if(typeof closeModelList==='function')closeModelList();if(typeof closePriorityList==='function')closePriorityList();['#f_ppass','#f_pass','#appleCode'].forEach(s=>{const pw=q(s);if(pw)pw.value='';});const pw=q('#f_ppass');if(pw)pw.type='password';}document.getElementById(id).style.display='none';}
+function hide(id){if(id==='dlg'){dialogEpoch++;stopLoginProgress();if(typeof closeModelList==='function')closeModelList();if(typeof closePriorityList==='function')closePriorityList();['#f_ppass','#f_pass','#f_totp','#f_cookies','#loginCode','#kdl_id','#kdl_secret'].forEach(s=>{const pw=q(s);if(pw)pw.value='';});const pw=q('#f_ppass');if(pw)pw.type='password';}document.getElementById(id).style.display='none';}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 /** 用户 / 上游数据（账号名、代理名、备注、dola 原话…）：转义并标 translate="no"，面板多语言不会把它当文案改写 */
 function noTr(s){return '<span translate="no">'+esc(s)+'</span>';}
@@ -2656,6 +2666,7 @@ function loadAccounts(){
   accountLoad=Promise.all([api('/api/admin/accounts'),api('/api/admin/jobs')]).then(([a,j])=>{
     // 30 秒要两个号各出 15 秒，测试生成只用一个号，不提供
     if(Array.isArray(a.v20_durations)&&a.v20_durations.length)TEST_GEN_DURATIONS['seedance-2.0-fast']=a.v20_durations.filter(d=>d!==30);
+    if(a.login_platforms)loginPlatforms=a.login_platforms;
     accountSnapshot={a,j};renderAccounts();
   }).finally(()=>{accountLoad=null;});
   return accountLoad;
@@ -2761,12 +2772,10 @@ function pendingAddRows(jobs,inPool){
       const state=j.status==='running'
         ?`<span class="badge b-blue">加号中 ${secs}s</span><div class="tiny">${esc(j.stage||'')}</div>`
         :`<span class="badge b-red" title="${esc(j.error)}">加号失败</span><div class="tiny">${esc((j.error||'').slice(0,80))}</div>`;
-      const src=j.source==='cookie'?'<span class="badge b-orange">Cookie 载入</span>'
-        :j.source==='apple'?'<span class="badge b-green">Apple 登录</span>'
-        :j.source==='login'?'<span class="badge b-green">账号登录</span>':'<span class="tiny">—</span>';
-      const ops=j.status==='running'?(j.source==='apple'?`<button class="btn btn-p" onclick="openAppleProgress('${esc(n)}')">${j.challenge?'处理登录验证':'查看登录进度'}</button>`:'<span class="tiny">完成后自动出现在列表</span>')
-        :'<div class="video-wrap">'+(j.source==='login'?`<button class="btn" onclick="retryAddJob('${esc(n)}')">重试</button>`:'')
-          +(j.source==='apple'?`<button class="btn" onclick="retryAppleLogin('${esc(n)}')">重新登录</button>`:'')
+      const src=`<span class="badge b-green">${esc(j.label||'账号登录')}</span>`;
+      const ops=j.status==='running'?`<button class="btn btn-p" onclick="openLoginProgress('${esc(n)}')">${j.challenge?'处理登录验证':'查看登录进度'}</button>`
+        :'<div class="video-wrap">'+(j.retryable?`<button class="btn" onclick="retryAddJob('${esc(n)}')">重试</button>`
+          :`<button class="btn" onclick="retryLogin('${esc(n)}')">重新添加</button>`)
           +`<button class="btn btn-danger" onclick="deleteAddJob('${esc(n)}')">删除</button></div>`;
       return ['',`<span class="account-id" translate="no">${esc(n)}</span>`,accLabel(j),state,'',src,'','','',fmt(j.started_at),'',ops];
     });
@@ -3280,10 +3289,11 @@ function cookieHowto(){
       导出后<b>不要点退出登录</b>（Cookie 会当场作废），直接关窗口。导入后绑定代理 → 点「你好探测」激活。
     </div></details>`;
 }
-let addProxyLoading=false,addProxyError=false;
+let addProxyLoading=false,addProxyError=false,addDefaultProxy=false;
 let addProxyChoices=[],singleAddProxy='',batchAddProxyIds=[];
 async function loadAddProxyChoices(){
   const r=await api('/api/admin/proxies');
+  addDefaultProxy=!!r.default_proxy;
   addProxyChoices=(r.proxies||[]).filter(p=>p.enabled);
 }
 async function finishAddProxyChoices(epoch){
@@ -3307,15 +3317,16 @@ function addProxyPicker(multiple,required=false){
 function addProxyPickerContent(multiple,required=false){
   if(addProxyLoading)return '<div class="hint" role="status">正在加载代理列表…</div>';
   if(addProxyError)return '<div class="hint">代理列表加载失败，请重试</div><button class="btn" onclick="retryAddProxyChoices()">重新加载代理</button>';
+  const fallback=addDefaultProxy?'使用默认代理（DOLA_PROXY）':'由服务主机直连';
   if(multiple)return `<label style="margin-top:12px">添加时绑定代理（可多选）</label>
     <div style="max-height:150px;overflow:auto;margin:6px 0">${addProxyChoices.map(p=>
       `<label style="display:flex;align-items:center;gap:8px;margin:6px 0"><input type="checkbox" class="add-proxy-choice" style="width:auto;margin:0" value="${esc(p.id)}" ${batchAddProxyIds.includes(p.id)?'checked':''} onchange="batchAddProxyIds=Array.from(document.querySelectorAll('.add-proxy-choice:checked')).map(x=>x.value)">${noTr(p.name)}</label>`).join('')||'<span class="tiny">暂无已启用代理，请先到代理管理添加</span>'}</div>
-    <div class="hint">按代理列表顺序轮流分配给新账号；不选则使用默认代理。登录或在线验证前完成绑定。</div>`;
+    <div class="hint">按代理列表顺序轮流分配给新账号，不选则${fallback}。登录或在线验证前完成绑定。</div>`;
   return `<label style="margin-top:12px">添加时绑定代理</label>
     <select id="f_addProxy" style="width:100%;padding:8px 12px;margin:6px 0" onchange="singleAddProxy=this.value">
-      <option value="">${required?'请选择账号代理':'默认代理（DOLA_PROXY）'}</option>${addProxyChoices.map(p=>
+      <option value="">${required?'请选择账号代理':addDefaultProxy?'默认代理（DOLA_PROXY）':'服务主机直连'}</option>${addProxyChoices.map(p=>
         `<option translate="no" value="${esc(p.id)}" ${singleAddProxy===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}
-    </select><div class="hint">${required?'登录前绑定选定代理；未选择时不会发起登录。':'登录或在线验证前完成绑定；未选择时使用默认代理。'}</div>`;
+    </select><div class="hint">${required?'登录前绑定选定代理，未选择时不会发起登录。':'登录或在线验证前完成绑定，未选择时'+fallback+'。'}</div>`;
 }
 let batchAddMode='text';
 let batchCookieFiles=[];
@@ -3603,138 +3614,178 @@ async function submitBatchAdd(){
   refresh();
 }
 
-let addMode='google';
+let addSite='',addMode='',loginPlatforms={};
+
 function nextAccName(){
   try{return nextFreeAccName(takenAccNames());}catch(e){return 'acc1';}
 }
 function addModeSwitch(){
-  return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
-    <button class="btn ${addMode==='google'?'btn-p':''}" onclick="setAddMode('google')">Google 登录</button>
-    <button class="btn ${addMode==='apple'?'btn-p':''}" onclick="setAddMode('apple')">Apple 登录</button>
-    <button class="btn ${addMode==='cookie'?'btn-p':''}" onclick="setAddMode('cookie')">Cookie 导入</button>
-  </div>`;
+  return `<label for="f_site">账号平台</label>
+    <select id="f_site" onchange="setAddSite(this.value)">
+      ${Object.entries(loginPlatforms).map(([key,site])=>
+        `<option value="${esc(key)}" ${addSite===key?'selected':''}>${esc(site.label)}</option>`).join('')}
+    </select>
+    <label id="addMethodLabel">添加方式</label>
+    <div role="group" aria-labelledby="addMethodLabel" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+      ${Object.entries(loginPlatforms[addSite].methods).map(([key,method])=>
+        `<button class="btn ${addMode===key?'btn-p':''}" data-mode="${esc(key)}" aria-pressed="${addMode===key}" onclick="setAddMode(this.dataset.mode)">${esc(method.label)}</button>`).join('')}
+    </div>`;
 }
-function setAddMode(m){addMode=m;renderAddAccountForm();if(addProxyLoading)finishAddProxyChoices(dialogEpoch);}
+function setAddSite(site){
+  if(site===addSite||!loginPlatforms[site])return;
+  addSite=site;
+  addMode='';
+  setAddMode(Object.keys(loginPlatforms[site].methods)[0]);
+  q('#f_site').focus();
+}
+function setAddMode(m){
+  if(m===addMode||!loginPlatforms[addSite].methods[m])return;
+  const name=q('#f_name').value;
+  addMode=m;renderAddAccountForm();
+  q('#f_name').value=name;
+  if(addProxyLoading)finishAddProxyChoices(dialogEpoch);
+}
 async function openAddAccount(){
-  addProxyLoading=true;addProxyError=false;
-  addMode='google';singleAddProxy='';renderAddAccountForm();
+  if(!Object.keys(loginPlatforms).length){
+    const epoch=dialogEpoch;
+    try{await loadAccounts();}catch(e){return alert(dialogText`${e.message}`);}
+    if(epoch!==dialogEpoch)return;
+  }
+  addSite=Object.keys(loginPlatforms)[0];
+  if(!addSite)return alert('未找到可用的登录方式，请刷新面板');
+  addMode=Object.keys(loginPlatforms[addSite].methods)[0];
+  addProxyLoading=true;addProxyError=false;singleAddProxy='';renderAddAccountForm();
   await finishAddProxyChoices(dialogEpoch);
 }
-function renderAddAccountForm(){
-  const def=nextAccName();
-  const sw=addModeSwitch();
-  if(addMode==='cookie'){
-    showDlg(`<h2>添加账号</h2>${sw}
-      <label>账号名</label><input id="f_name" value="${def}">
-      ${addProxyPicker(false)}
-      <label>Cookie JSON</label>
-      <textarea id="f_cookies" rows="13" style="width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;font-size:12px;font-family:ui-monospace,Consolas,monospace;margin-top:4px" placeholder='{"format":"...","cookies":[{"name":"sessionid",...}]}'></textarea>
-      <div class="hint" style="margin-top:6px">粘贴 Cookie-Editor / EditThisCookie 等扩展导出的完整 JSON。</div>
+
+const loginForms={
+  google:{
+    button:'开始登录',
+    fields:()=>`<label>Google 邮箱</label><input id="f_email" placeholder="xxx@yy.asia">
+      <label>密码</label><input id="f_pass" type="password">
+      <label>TOTP 密钥</label><input id="f_totp" type="password" autocomplete="off" placeholder="2FA secret">
+      <p class="hint">服务器会加密保存登录凭据，用于登录失效后自动重登。</p>`,
+    values:()=>({email:q('#f_email').value.trim(),password:q('#f_pass').value,totp:q('#f_totp').value.trim()})
+  },
+  apple:{
+    button:'开始 Apple 登录',
+    fields:()=>`<label>Apple 账号</label><input id="f_email" autocomplete="off" placeholder="电子邮件或电话号码">
+      <label>密码</label><input id="f_pass" type="password" autocomplete="new-password">
+      <p class="hint">请先选择账号代理。若出现双重验证，请在面板输入受信任设备收到的六位验证码。</p>
+      <p class="hint">密码和验证码仅用于本次登录，不保存。登录完成后保存账号的独立浏览器登录态。</p>`,
+    values:()=>({email:q('#f_email').value.trim(),password:q('#f_pass').value})
+  },
+  cookie:{
+    button:'导入账号',
+    fields:()=>`<label>Cookie JSON</label>
+      <textarea id="f_cookies" rows="10" style="width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;font-size:12px;font-family:ui-monospace,Consolas,monospace;margin-top:4px"></textarea>
+      <div class="hint" style="margin-top:6px">请粘贴从${esc(loginPlatforms[addSite].label)}导出的完整 Cookie JSON。</div>
       <label style="margin-top:10px;display:flex;align-items:flex-start;gap:6px;color:var(--sub)">
         <input type="checkbox" id="f_skip" style="margin-top:2px;width:auto">
-        <span>跳过在线验证：服务器没有 JP/KR 代理时 dola 会地区限制；勾选后可先导入账号，配好代理后在账号列表点“验证”。</span>
-      </label>
-      <div class="row"><button class="btn" onclick="hide('dlg')">取消</button><button class="btn btn-p" ${addProxyLoading||addProxyError?'disabled':''} onclick="submitAddCookie()">导入账号</button></div>`);
-    return;
+        <span>跳过在线验证，稍后在账号列表点“验证”。</span>
+      </label>`,
+    values:()=>({cookies:q('#f_cookies').value.trim(),cookie_skip_verify:q('#f_skip').checked})
+  },
+  qr:{
+    button:'打开豆包扫码',
+    fields:()=>`<div class="dlg-sec">
+        <strong>在豆包官网扫码</strong>
+        <p class="hint">浏览器会在运行服务的电脑上打开。请在 5 分钟内用豆包或飞书 App 扫码并确认，关闭窗口可取消。</p>
+        <p class="hint">登录后将保存此账号的登录态并在线验证。无法看到服务主机桌面时，请选择 Cookie 导入。</p>
+      </div>`,
+    values:()=>({})
   }
-  if(addMode==='apple'){
-    showDlg(`<h2>添加账号</h2>${sw}
-      <label>账号名</label><input id="f_name" value="${def}">
-      ${addProxyPicker(false,true)}
-      <label>Apple 账号</label><input id="f_email" autocomplete="off" placeholder="电子邮件或电话号码">
-      <label>密码</label><input id="f_pass" type="password" autocomplete="new-password">
-      <p class="hint">请先选择账号代理。登录使用 Apple 官方授权页；若出现双重验证，请在面板输入受信任设备收到的六位验证码。</p>
-      <p class="hint">密码和验证码仅用于本次登录，不保存。登录完成后保存账号的独立浏览器登录态。</p>
-      <div class="row"><button class="btn" onclick="hide('dlg')">取消</button><button class="btn btn-p" ${addProxyLoading||addProxyError?'disabled':''} onclick="submitAddApple()">开始 Apple 登录</button></div>`);
-    return;
-  }
-  showDlg(`<h2>添加账号</h2>${sw}
-    <label>账号名</label><input id="f_name" value="${def}">
-      ${addProxyPicker(false)}
-    <label>Google 邮箱</label><input id="f_email" placeholder="xxx@yy.asia">
-    <label>密码</label><input id="f_pass" type="password">
-    <label>TOTP 密钥</label><input id="f_totp" placeholder="2FA secret">
-    <div class="row"><button class="btn" onclick="hide('dlg')">取消</button><button class="btn btn-p" ${addProxyLoading||addProxyError?'disabled':''} onclick="submitAddAccount()">开始登录</button></div>`);
+};
+function renderAddAccountForm(){
+  const method=loginPlatforms[addSite].methods[addMode],form=loginForms[method.form];
+  if(!form)return showDlg(`<h2>添加账号</h2>${addModeSwitch()}<p>当前版本不支持此表单，请更新面板。</p><button class="btn" onclick="hide('dlg')">关闭</button>`);
+  showDlg(`<h2>添加账号</h2>${addModeSwitch()}
+    <label for="f_name">账号名</label><input id="f_name" value="${esc(nextAccName())}">
+    ${addProxyPicker(false,method.requires_proxy)}
+    ${form.fields()}
+    <div class="row"><button class="btn" onclick="hide('dlg')">取消</button>
+    <button class="btn btn-p" ${addProxyLoading||addProxyError?'disabled':''} onclick="submitAddAccount()">${form.button}</button></div>`);
 }
 async function submitAddAccount(){
   if(addProxyLoading||addProxyError)return;
-  const body={name:q('#f_name').value.trim(),email:q('#f_email').value.trim(),password:q('#f_pass').value,totp:q('#f_totp').value.trim(),proxy_id:singleAddProxy||null};
-  if(!body.name||!body.email||!body.password)return alert('请填写账号名/邮箱/密码');
-  try{await api('/api/admin/accounts',{method:'POST',body});}catch(e){return alert(dialogText`${e.message}`);}
-  hide('dlg');refresh();
-}
-async function submitAddCookie(){
-  if(addProxyLoading||addProxyError)return;
-  const body={name:q('#f_name').value.trim(),email:'',password:'',totp:'',cookies:q('#f_cookies').value.trim(),cookie_skip_verify:q('#f_skip').checked,proxy_id:singleAddProxy||null};
+  const method=loginPlatforms[addSite].methods[addMode];
+  const body={site:addSite,login_method:addMode,name:q('#f_name').value.trim(),proxy_id:singleAddProxy||null,
+    ...loginForms[method.form].values()};
   if(!body.name)return alert('请填写账号名');
-  if(!body.cookies)return alert('请粘贴 Cookie JSON');
-  try{JSON.parse(body.cookies);}catch(e){return alert('Cookie JSON 解析失败：'+e.message);}
-  try{await api('/api/admin/accounts',{method:'POST',body});}catch(e){return alert(dialogText`${e.message}`);}
-  hide('dlg');refresh();
-}
-
-let appleProgressTimer=null,appleProgressName='',appleChallengeId='';
-function stopAppleProgress(){clearTimeout(appleProgressTimer);appleProgressTimer=null;appleProgressName='';appleChallengeId='';}
-async function submitAddApple(){
-  if(addProxyLoading||addProxyError)return;
-  const body={name:q('#f_name').value.trim(),email:q('#f_email').value.trim(),password:q('#f_pass').value,login_method:'apple',proxy_id:singleAddProxy||null};
-  if(!body.name||!body.email||!body.password)return alert('请填写账号名/Apple 账号/密码');
-  if(!body.proxy_id)return alert('请选择 Apple 账号使用的代理');
-  const button=q('#dlg .btn-p:last-child'),epoch=dialogEpoch;if(button)button.disabled=true;
+  if('email' in body&&(!body.email||!body.password))return alert('请填写账号和密码');
+  if(method.requires_proxy&&!body.proxy_id)return alert('请选择账号代理');
+  if('cookies' in body){
+    if(!body.cookies)return alert('请粘贴 Cookie JSON');
+    try{JSON.parse(body.cookies);}catch(e){return alert('Cookie JSON 格式错误');}
+  }
+  const button=q('#dlg .row .btn-p'),epoch=dialogEpoch;
+  button.disabled=true;
   try{await api('/api/admin/accounts',{method:'POST',body});}
-  catch(e){body.password='';if(epoch!==dialogEpoch)return;if(button)button.disabled=false;q('#f_pass').value='';return alert(dialogText`${e.message}`);}
-  body.password='';if(epoch!==dialogEpoch){refresh();return;}q('#f_pass').value='';
-  openAppleProgress(body.name);refresh();
+  catch(e){
+    if(epoch!==dialogEpoch)return;
+    button.disabled=false;
+    if(q('#f_pass'))q('#f_pass').value='';
+    return alert(dialogText`${e.message}`);
+  }
+  if(epoch===dialogEpoch)openLoginProgress(body.name,method.label);
+  refresh();
 }
-async function retryAppleLogin(name){
+async function retryLogin(name){
   let job;try{job=(await api('/api/admin/jobs')).jobs[name];}catch(e){return alert(dialogText`${e.message}`);}
-  addMode='apple';singleAddProxy='';addProxyLoading=true;addProxyError=false;renderAddAccountForm();
-  q('#f_name').value=name;q('#f_email').value=job?.email||'';
+  if(!loginPlatforms[job?.site]?.methods[job.method])return openAddAccount();
+  addSite=job.site;addMode=job.method;singleAddProxy='';addProxyLoading=true;addProxyError=false;renderAddAccountForm();
+  q('#f_name').value=name;
+  if(q('#f_email'))q('#f_email').value=job.email||'';
   await finishAddProxyChoices(dialogEpoch);
 }
-function openAppleProgress(name){
-  showDlg(`<h2>Apple 登录</h2><p translate="no">${esc(name)}</p>
-    <p id="appleStage" role="status">正在读取登录进度…</p>
-    <div id="appleCodeBox" hidden><label>六位验证码</label><input id="appleCode" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
-      <button class="btn btn-p" onclick="submitAppleAnswer()">提交验证码</button></div>
-    <button id="appleContinue" class="btn btn-p" hidden onclick="submitAppleAnswer()">确认继续授权</button>
-    <p id="appleFeedback" role="alert" class="hint"></p>
-    <div class="row"><button class="btn" onclick="hide('dlg')">关闭窗口，后台继续</button><button id="appleCancel" class="btn btn-danger" onclick="cancelAppleLogin()">取消登录</button></div>`);
-  appleProgressName=name;pollAppleProgress(dialogEpoch);
+
+let loginProgressTimer=null,loginProgressName='',loginChallengeId='';
+function stopLoginProgress(){clearTimeout(loginProgressTimer);loginProgressTimer=null;loginProgressName='';loginChallengeId='';}
+function openLoginProgress(name,label='添加账号'){
+  showDlg(`<h2>${esc(label)}</h2><p translate="no">${esc(name)}</p>
+    <p id="loginStage" role="status">正在读取登录进度…</p>
+    <div id="loginCodeBox" hidden><label>六位验证码</label><input id="loginCode" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+      <button class="btn btn-p" onclick="submitLoginAnswer()">提交验证码</button></div>
+    <button id="loginContinue" class="btn btn-p" hidden onclick="submitLoginAnswer()">确认继续授权</button>
+    <p id="loginFeedback" role="alert" class="hint"></p>
+    <div class="row"><button id="loginClose" class="btn" onclick="hide('dlg')">关闭窗口，后台继续</button><button id="loginCancel" hidden class="btn btn-danger" onclick="cancelLogin()">取消登录</button></div>`);
+  loginProgressName=name;pollLoginProgress(dialogEpoch);
 }
-async function pollAppleProgress(epoch){
-  const name=appleProgressName;
+async function pollLoginProgress(epoch){
+  const name=loginProgressName;
   if(!name||epoch!==dialogEpoch)return;
   try{
     const job=(await api('/api/admin/jobs')).jobs[name];
-    if(epoch!==dialogEpoch||name!==appleProgressName)return;
+    if(epoch!==dialogEpoch||name!==loginProgressName)return;
     const running=job?.status==='running';
-    q('#appleStage').textContent=running?(job.stage||'等待 Apple 登录'):job?.status==='success'?'Apple 登录成功，账号已加入号池':job?.error||'登录任务已结束';
+    const done=job?.verified===false?'账号已加入号池，登录态尚未验证，请到账号列表点“验证”。':'登录成功，账号已加入号池';
+    q('#loginStage').textContent=running?(job.stage||'等待登录'):job?.status==='success'?done:job?.error||'登录任务已结束';
+    q('#loginClose').textContent=running?'关闭窗口，后台继续':'关闭';
     const challenge=running?job.challenge:null;
-    if(appleChallengeId!==(challenge?.id||''))q('#appleCode').value='';
-    appleChallengeId=challenge?.id||'';
-    q('#appleCodeBox').hidden=challenge?.kind!=='code';q('#appleContinue').hidden=challenge?.kind!=='continue';
-    q('#appleCancel').hidden=!running;
-    if(!running){q('#appleFeedback').textContent='';stopAppleProgress();refresh();return;}
-  }catch(e){if(epoch!==dialogEpoch)return;q('#appleFeedback').textContent=e.message;}
-  if(epoch===dialogEpoch&&appleProgressName)appleProgressTimer=setTimeout(()=>pollAppleProgress(epoch),2000);
+    if(loginChallengeId!==(challenge?.id||''))q('#loginCode').value='';
+    loginChallengeId=challenge?.id||'';
+    q('#loginCodeBox').hidden=challenge?.kind!=='code';q('#loginContinue').hidden=challenge?.kind!=='continue';
+    q('#loginCancel').hidden=!running||!job.cancellable||job.phase==='initializing';
+    if(!running){q('#loginFeedback').textContent='';stopLoginProgress();refresh();return;}
+  }catch(e){if(epoch!==dialogEpoch)return;q('#loginFeedback').textContent=e.message;}
+  if(epoch===dialogEpoch&&loginProgressName)loginProgressTimer=setTimeout(()=>pollLoginProgress(epoch),2000);
 }
-async function submitAppleAnswer(){
-  if(!appleProgressName||!appleChallengeId)return;
-  const name=appleProgressName,epoch=dialogEpoch,id=appleChallengeId;
-  const code=q('#appleCodeBox').hidden?'':q('#appleCode').value.trim();
-  if(!q('#appleCodeBox').hidden&&!/^\d{6}$/.test(code))return alert('请输入 Apple 的六位验证码');
-  q('#appleCode').value='';q('#appleFeedback').textContent='正在提交…';
+async function submitLoginAnswer(){
+  if(!loginProgressName||!loginChallengeId)return;
+  const name=loginProgressName,epoch=dialogEpoch,id=loginChallengeId;
+  const code=q('#loginCodeBox').hidden?'':q('#loginCode').value.trim();
+  if(!q('#loginCodeBox').hidden&&!/^\d{6}$/.test(code))return alert('请输入六位验证码');
+  q('#loginCode').value='';q('#loginFeedback').textContent='正在提交…';
   try{
-    await api('/api/admin/jobs/'+encodeURIComponent(name)+'/apple-answer',{method:'POST',body:{challenge_id:id,code}});
-    if(epoch===dialogEpoch){appleChallengeId='';q('#appleCodeBox').hidden=true;q('#appleContinue').hidden=true;q('#appleFeedback').textContent='已提交，正在等待 Apple 返回结果';}
-  }catch(e){if(epoch===dialogEpoch)q('#appleFeedback').textContent=e.message;}
+    await api('/api/admin/jobs/'+encodeURIComponent(name)+'/login-answer',{method:'POST',body:{challenge_id:id,code}});
+    if(epoch===dialogEpoch&&loginChallengeId===id){loginChallengeId='';q('#loginCodeBox').hidden=true;q('#loginContinue').hidden=true;q('#loginFeedback').textContent='已提交，正在等待授权结果';}
+  }catch(e){if(epoch===dialogEpoch&&loginChallengeId===id)q('#loginFeedback').textContent=e.message;}
 }
-async function cancelAppleLogin(){
-  const name=appleProgressName,epoch=dialogEpoch;if(!name)return;
-  const button=q('#appleCancel');button.disabled=true;
-  try{await api('/api/admin/jobs/'+encodeURIComponent(name)+'/apple-cancel',{method:'POST'});if(epoch===dialogEpoch){clearTimeout(appleProgressTimer);pollAppleProgress(epoch);}refresh();}
-  catch(e){if(epoch===dialogEpoch){button.disabled=false;q('#appleFeedback').textContent=e.message;}}
+async function cancelLogin(){
+  const name=loginProgressName,epoch=dialogEpoch;if(!name)return;
+  const button=q('#loginCancel');button.disabled=true;
+  try{await api('/api/admin/jobs/'+encodeURIComponent(name)+'/login-cancel',{method:'POST'});if(epoch===dialogEpoch){clearTimeout(loginProgressTimer);pollLoginProgress(epoch);}refresh();}
+  catch(e){if(epoch===dialogEpoch){button.disabled=false;q('#loginFeedback').textContent=e.message;}}
 }
 
 /* ---- 代理管理 ---- */
@@ -3796,7 +3847,7 @@ async function loadProxies(){
     shown.map(p=>[
       selBox('proxies',p.id,false),
       noTr(p.name),
-      p.mode==='extract'?(p.extract_url?'<span class="badge b-blue">提取链接</span>'
+      p.mode==='extract'?(p.extract_url?`<span class="badge b-blue">${p.kdl?'快代理':whitePresetParams(p.extract_url)?'1024Proxy':'提取链接'}</span>`
                                         :'<span class="badge b-blue">粘贴节点</span>')
         :p.is_dynamic?'<span class="badge b-blue">隧道</span>':'<span class="tiny">静态</span>',
       esc(p.protocol),
@@ -3815,30 +3866,37 @@ async function loadProxies(){
   )+searchEmpty('proxies',shown.length);
   selUpdate('proxies');
 }
-async function showNodes(id){
+async function showNodes(id,notice=''){
+  const epoch=dialogEpoch;
   let r;
-  try{ r=await api('/api/admin/proxies/'+encodeURIComponent(id)+'/nodes'); }
-  catch(e){ return alert(dialogText`${e.message}`); }
+  try{r=await api('/api/admin/proxies/'+encodeURIComponent(id)+'/nodes');}
+  catch(e){if(epoch===dialogEpoch)alert(dialogText`${e.message}`);return;}
+  if(epoch!==dialogEpoch)return;
+  if(r.free==null)return alert('后端缺少新版节点池接口，请更新并重启服务后刷新页面');
   const p=proxyCache.find(x=>x.id===id);
-  const now=Date.now()/1000;
-  const rows=(r.nodes||[]).map(n=>[
-    n.id,
-    esc(n.host+':'+n.port),
-    n.username?noTr(n.username):'<span class="tiny">—</span>',
-    n.dead?'<span class="badge b-red">已废弃</span>'
-      :(n.expires_at&&n.expires_at<=now)?'<span class="tiny">已过期</span>'
-      :'<span class="badge b-green">可用</span>',
-    n.expires_at?fmt(n.expires_at):'—',
-    esc(n.last_exit_ip||'')||'<span class="tiny">—</span>',
-    n.fail_count||0
+  const states={
+    free:'<span class="badge b-green">空闲</span>',
+    assigned:'<span class="badge b-blue">已分配</span>',
+    expired:'<span class="tiny">已过期</span>',
+    dead:'<span class="badge b-red">已废弃</span>'
+  };
+  const rows=r.nodes.map(n=>[
+    n.id,esc(n.host+':'+n.port),n.username?noTr(n.username):'—',states[n.state],
+    n.expires_at?fmt(n.expires_at):'—',esc(n.last_exit_ip||'')||'—',n.fail_count||0
   ]);
-  showDlg('<h2>节点池 — '+noTr(p?p.name:id)+'</h2>'+
-    '<div class="tiny" style="margin-bottom:8px">共 '+r.total+' 个，可用 '+r.alive+' 个，废弃 '+r.dead+' 个</div>'+
-    '<div style="max-height:45vh;overflow:auto">'+table(['#','地址','用户名','状态','过期时间','出口IP','失败次数'],rows)+'</div>'+
-    '<div class="row">'+(p&&p.extract_url?'<button class="btn" onclick="refreshNodes(\''+id+'\')">补一批节点（提取）</button>':'')+
-    '<button class="btn" onclick="pasteNodes(\''+id+'\')">粘贴补节点</button>'+
-    '<button class="btn" onclick="pruneNodes(\''+id+'\')">清理过期/废节点</button>'+
-    '<button class="btn" onclick="hide(\'dlg\')">关闭</button></div>');
+  const batch=r.batch_size?`提取 ${r.batch_size} 个节点`:'补一批节点（提取）';
+  showDlg(`<h2 data-dlg="nodes">节点池 · ${noTr(p?p.name:id)}</h2>
+    <p>共 ${r.total} 个　空闲 ${r.free}　已分配 ${r.assigned}　已过期 ${r.expired}　已废弃 ${r.dead}</p>
+    ${r.can_extract?`<p class="hint">${r.last_at?'上次提取 '+fmt(r.last_at)+'。':''}刷新列表只读取库存。手动提取会请求供应商，可能消耗额度。</p>`:''}
+    <div id="nodeNotice" role="status" class="hint">${esc(notice||r.last_error||'')}</div>
+    <div style="max-height:45vh;overflow:auto;margin-top:12px">${rows.length?table(['#','地址','用户名','状态','过期时间','出口IP','失败次数'],rows):'<p class="hint">节点池为空，'+(r.can_extract?'可手动提取或等待账号按需取用。':'请粘贴节点或检查提取配置。')+'</p>'}</div>
+    <div class="row" style="flex-wrap:wrap">
+      <button class="btn" onclick="showNodes('${id}')">刷新列表</button>
+      ${r.can_extract?`<button class="btn btn-p" onclick="refreshNodes('${id}',this)">${batch}</button>`:''}
+      <button class="btn" onclick="pasteNodes('${id}')">粘贴补节点</button>
+      <button class="btn" onclick="pruneNodes('${id}')">清理过期/废节点</button>
+      <button class="btn" onclick="hide('dlg')">关闭</button>
+    </div>`);
 }
 function pasteNodes(id){
   const p=proxyCache.find(x=>x.id===id);
@@ -3858,12 +3916,21 @@ async function submitPasteNodes(id){
   }catch(e){return alert(dialogText`${e.message}`);}
   showNodes(id);loadProxies();
 }
-async function refreshNodes(id){
+async function refreshNodes(id,button){
+  if(button.disabled)return;
+  const epoch=dialogEpoch;
+  button.disabled=true;
+  q('#nodeNotice').textContent='正在向供应商提取节点…';
   try{
     const r=await api('/api/admin/proxies/'+encodeURIComponent(id)+'/refresh-nodes',{method:'POST'});
-    alert(r.ok?('提取成功，新增 '+r.added+' 个节点'):('提取失败：'+(r.error||'未知错误')));
-  }catch(e){return alert(dialogText`${e.message}`);}
-  showNodes(id);loadProxies();
+    if(epoch!==dialogEpoch)return;
+    const notice=r.ok?`返回 ${r.total_lines} 条，新增 ${r.added} 个，续期 ${r.renewed} 个。`:'提取失败：'+(r.error||'未知错误');
+    if(r.ok)delete proxyProbeCache[id];
+    await showNodes(id,notice);
+    await loadProxies();
+  }catch(e){
+    if(epoch===dialogEpoch)q('#nodeNotice').textContent=e.message;
+  }finally{button.disabled=false;}
 }
 async function pruneNodes(id){
   try{
@@ -3967,23 +4034,148 @@ async function batchProbeIps(kind){
   }
 }
 
+const WHITE_API_1024='https://white.1024proxy.com/white/api';
+const WHITE_DEFAULTS={region:'Rand',num:'1',time:'10',format:'1',type:'txt'};
+
+function whitePresetParams(link){
+  if(!link)return null;
+  let url;
+  try{url=new URL(link);}catch{return null;}
+  const params=url.searchParams;
+  // 只接管能完整回填的链接。带额外参数或其他分隔符的链接保留在自定义表单。
+  if(url.origin+url.pathname!==WHITE_API_1024||url.username||url.password||url.hash||
+     [...params].length!==Object.keys(WHITE_DEFAULTS).length||
+     !Object.keys(WHITE_DEFAULTS).every(k=>params.has(k)))return null;
+  const values=Object.fromEntries(params);
+  if(!/^[a-zA-Z0-9_-]+$/.test(values.region)||!/^[1-9]\d*$/.test(values.num)||
+     !/^[1-9]\d*$/.test(values.time)||Number(values.time)>120||
+     values.format!=='1'||!['txt','json'].includes(values.type))return null;
+  return values;
+}
+function whitePresetUrl(){
+  const params=new URLSearchParams(WHITE_DEFAULTS);
+  for(const key of ['region','num','time','type'])params.set(key,q('#white_'+key).value.trim());
+  return WHITE_API_1024+'?'+params;
+}
+function previewWhiteProxy(){
+  q('#white_link').textContent=whitePresetUrl();
+}
+function onProxyPresetChange(){
+  const preset=q('#f_ppreset').value;
+  q('#customProxy').hidden=preset!=='custom';
+  q('#whiteProxy').hidden=preset!=='1024proxy';
+  q('#kdlProxy').hidden=preset!=='kdl';
+  const name=q('#f_pname'),base={'1024proxy':'1024Proxy',kdl:'快代理'}[preset];
+  if(name.value===name.dataset.suggested)name.value='';
+  if(base&&!name.value.trim()){
+    let suggested=base;
+    for(let i=2;proxyCache.some(p=>p.name===suggested);i++)suggested=base+' '+i;
+    name.value=name.dataset.suggested=suggested;
+  }
+  if(preset==='1024proxy')previewWhiteProxy();
+  if(preset==='kdl')updateKdlAuth();
+}
+function updateKdlAuth(){
+  const method=q('#kdl_sign').value,original=q('#kdlProxy').dataset.saved;
+  const token=method==='token',field=q('#kdl_secret');
+  if(field.dataset.method&&field.dataset.method!==method)field.value='';
+  field.dataset.method=method;
+  field.required=original!==method;
+  q('#kdl_secret_label').textContent=token?'SecretToken（signature）':'SecretKey';
+  field.placeholder=field.required?(token?'提取链接中的 signature':'订单 API 密钥'):'已保存，留空沿用';
+  q('#kdl_tip').textContent=token?'使用提取链接中的令牌。令牌过期后需更新，也可以改用 SecretKey。':'服务端通过快代理 SDK 为每次请求生成签名，密钥仅用于本地签名。';
+}
+function kdlProxyFields(saved,interval,orderHint){
+  const v=saved||{num:1,format:'text',sign_type:'token',carrier:'0',f_auth:true};
+  const choice=(val,label,cur)=>`<option value="${val}" ${val===cur?'selected':''}>${label}</option>`;
+  return `<div id="kdlProxy" hidden data-saved="${saved?esc(v.sign_type):''}">
+    <div class="proxy-grid">
+      <div><label for="kdl_sign">API 鉴权</label><select id="kdl_sign" onchange="updateKdlAuth()">
+        ${choice('token','Token 令牌',v.sign_type)}${choice('hmacsha1','HMAC-SHA1 签名',v.sign_type)}</select></div>
+      <div><label for="kdl_auth">节点鉴权</label><select id="kdl_auth">
+        ${choice('account','提取账号密码',v.f_auth?'account':'ip')}${choice('ip','IP 白名单',v.f_auth?'account':'ip')}</select></div>
+      <div><label for="kdl_id">SecretId</label><input id="kdl_id" type="password" autocomplete="new-password" ${saved?'':'required'} placeholder="${saved?esc(orderHint||'已保存')+'，留空沿用':'订单 SecretId'}" ></div>
+      <div><label id="kdl_secret_label" for="kdl_secret">SecretToken</label><input id="kdl_secret" type="password" autocomplete="new-password"></div>
+    </div>
+    <p id="kdl_tip" class="hint"></p>
+    <div class="proxy-grid">
+      <div><label for="kdl_num">每次提取数量</label><input id="kdl_num" type="number" required min="1" value="${v.num}"></div>
+      <div><label for="kdl_interval">自动提取间隔（秒）</label><input id="kdl_interval" type="number" required min="0" value="${interval}"></div>
+      <div><label for="kdl_format">返回格式</label><select id="kdl_format">
+        ${choice('text','文本 · 每行一个',v.format)}${choice('json','JSON',v.format)}</select></div>
+      <div><label for="kdl_carrier">运营商</label><select id="kdl_carrier">
+        ${['不限','联通','电信','移动'].map((label,i)=>choice(String(i),label,v.carrier)).join('')}</select></div>
+    </div>
+    <details class="dlg-more" ${v.area||v.area_ex||v.dedup?'open':''}>
+      <summary>地区筛选与当日去重</summary>
+      <div class="proxy-grid">
+        <div><label for="kdl_area">指定地区</label><input id="kdl_area" value="${esc(v.area||'')}" placeholder="成都,济南"></div>
+        <div><label for="kdl_ex">排除地区</label><input id="kdl_ex" value="${esc(v.area_ex||'')}" placeholder="省市名称或编码"></div>
+      </div>
+      <label><input type="checkbox" id="kdl_dedup" ${v.dedup?'checked':''}> 过滤今天已提取的 IP</label>
+      <p class="hint">地区和运营商筛选仅适用于按 IP 付费订单。多个地区用英文逗号分隔。</p>
+    </details>
+    <p class="hint">保存不提取。使用 IP 白名单时，请先在快代理添加服务器的公网出口 IP。</p>
+  </div>`;
+}
+function kdlProxyValues(){
+  return {
+    sign_type:q('#kdl_sign').value,secret_id:q('#kdl_id').value.trim(),secret:q('#kdl_secret').value.trim(),
+    num:Number(q('#kdl_num').value),format:q('#kdl_format').value,f_auth:q('#kdl_auth').value==='account',
+    carrier:q('#kdl_carrier').value,area:q('#kdl_area').value.trim(),area_ex:q('#kdl_ex').value.trim(),
+    dedup:q('#kdl_dedup').checked,
+  };
+}
+function whiteProxyFields(values,interval){
+  const v=values||WHITE_DEFAULTS;
+  return `<div id="whiteProxy" hidden oninput="previewWhiteProxy()">
+    <div class="proxy-grid">
+      <div><label for="white_region">国家 / 地区</label>
+        <input id="white_region" value="${esc(v.region)}" required pattern="[a-zA-Z0-9_\\-]+" title="填写 Rand 或供应商的地区代码" placeholder="Rand"></div>
+      <div><label for="white_num">每次提取数量</label>
+        <input id="white_num" type="number" min="1" required value="${esc(v.num)}"></div>
+      <div><label for="white_time">会话时长（1–120 分钟）</label>
+        <input id="white_time" type="number" min="1" max="120" required value="${esc(v.time)}"></div>
+      <div><label for="white_type">返回格式</label>
+        <select id="white_type"><option value="txt">TXT</option><option value="json" ${v.type==='json'?'selected':''}>JSON</option></select></div>
+      <div><label for="white_interval">自动提取间隔（秒）</label>
+        <input id="white_interval" type="number" min="0" required value="${interval}"></div>
+      <div><label>会话类型</label><div class="white-sticky">Sticky IP · 固定出口</div></div>
+    </div>
+    <label for="white_link">提取链接预览</label>
+    <output id="white_link"></output>
+    <div class="tiny">Rand 表示随机地区。请先在 1024Proxy 白名单中添加<b>服务器的公网出口 IP</b>。保存只记录配置，提取时可能消耗额度。</div>
+  </div>`;
+}
+
 function proxyDialog(p){
   const isEdit=!!p;
   const oldPw=p&&p.has_password?'（原密码已保存，留空保持不变）':'';
   // 隧道型（旧的 dynamic）在面板上归到「动态IP + 隧道」这一档
   const mode=p?((p.mode==='dynamic')?'extract':(p.mode||'static')):'static';
   const kind=proxyKindOf(p);
+  const white=kind==='url'&&whitePresetParams(p.extract_url);
   // 提取链接 / 粘贴节点 两种动态方式不需要网关地址，直接把 IP、端口那一行收起来
   const showGw=(mode!=='extract'||kind==='tunnel');
   showDlg(`<h2>${isEdit?'编辑代理':'添加代理'}</h2>${isEdit?'':proxyAddTabs('std')}
+    <div class="proxy-grid">
+    <div><label for="f_ppreset">配置预设</label><select id="f_ppreset" onchange="onProxyPresetChange()">
+      <option value="custom">自定义</option>
+      <option value="kdl" ${p?.kdl?'selected':''}>快代理 · 私密代理</option>
+      <option value="1024proxy" ${white?'selected':''}>1024Proxy 白名单</option>
+    </select></div>
+    <div><label for="f_pprotocol">代理协议</label><select id="f_pprotocol">${proxyProtocolOptions(p?p.protocol:'http')}</select></div>
+    </div>
     <label>名称</label><input id="f_pname" value="${p?esc(p.name):''}" placeholder="例如：日本主代理">
-    <label>协议</label><select id="f_pprotocol" style="width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px">${proxyProtocolOptions(p?p.protocol:'http')}</select>
+    ${whiteProxyFields(white,white?p.extract_interval:60)}
+    ${kdlProxyFields(p?.kdl,p?.kdl?p.extract_interval:60,p?.kdl_order_hint)}
+    <div id="customProxy">
     <label>出口类型</label><select id="f_pmode" onchange="onProxyModeChange()" style="width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px">${proxyModeOptions(mode)}</select>
     <div id="dynBox" style="display:${mode==='extract'?'block':'none'};border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0">
       <div class="tiny" style="margin-bottom:6px">动态IP：不用填 IP、端口，出口由节点池里的节点决定（<b>一个节点只给一个号用</b>）。</div>
       ${proxyKindRadios(kind)}
       <div id="extractBox" style="display:${mode==='extract'&&kind==='url'?'block':'none'};margin-top:8px">
-        <label>提取链接</label><input id="f_pexturl" value="${p?esc(p.extract_url||''):''}" placeholder="https://api.provider.com/...GetIpByGenerateLink?id=xxx">
+        <label>提取链接</label><input id="f_pexturl" value="${p&&!p.kdl?esc(p.extract_url||''):''}" placeholder="https://api.provider.com/...GetIpByGenerateLink?id=xxx">
         <label>提取限流间隔（秒）</label><input id="f_pextint" type="number" value="${p?p.extract_interval:'60'}" placeholder="60 = 距上次提取不足该秒数就不再调">
         <div class="tiny">服务端按这个链接拿一批可直接使用的节点分给各个号。注意：这类接口通常<b>按调用次数计费</b>，间隔不要设太小；池子里还有可用节点时不会去调。</div>
       </div>
@@ -4008,9 +4200,11 @@ function proxyDialog(p){
       <label>用户名（可选）</label><input id="f_puser" value="${p?esc(p.username||''):''}">
       <label for="f_ppass">密码（可选）</label><div class="proxy-password"><input id="f_ppass" type="password" autocomplete="new-password" data-dirty="0" data-loaded="0" oninput="this.dataset.dirty='1'" placeholder="${oldPw}"><button type="button" class="btn" id="proxyPasswordToggle" aria-controls="f_ppass" aria-pressed="false" onclick="toggleProxyPassword('${p?p.id:''}',${!!(p&&p.has_password)},this)">显示</button></div>
     </div>
+    </div>
     <label>备注</label><input id="f_premark" value="${p?esc(p.remark||''):''}">
     <div class="row"><button class="btn" onclick="hide('dlg')">取消</button>
       <button class="btn btn-p" onclick="submitProxy('${p?p.id:''}')">${isEdit?'保存':'添加'}</button></div>`);
+  onProxyPresetChange();
 }
 function openAddProxy(){proxyDialog(null);}
 function proxyAddTabs(on){
@@ -4179,6 +4373,22 @@ async function submitProxy(id){
   const body={name:q('#f_pname').value.trim(),protocol:q('#f_pprotocol').value,
     remark:q('#f_premark').value.trim()};
   if(!body.name)return alert('请填写名称');
+  if(q('#f_ppreset').value==='kdl'){
+    for(const field of q('#kdlProxy').querySelectorAll('input')){
+      if(!field.reportValidity())return;
+    }
+    return saveProxy(id,{...body,mode:'extract',kdl:kdlProxyValues(),
+      extract_interval:Number(q('#kdl_interval').value)});
+  }
+  if(q('#f_ppreset').value==='1024proxy'){
+    for(const field of q('#whiteProxy').querySelectorAll('input')){
+      if(!field.reportValidity())return;
+    }
+    const link=whitePresetUrl();
+    if(!whitePresetParams(link))return alert('请检查地区代码、提取数量和会话时长，数字请使用正整数');
+    return saveProxy(id,{...body,mode:'extract',extract_url:link,
+      extract_interval:Number(q('#white_interval').value)});
+  }
   if(mode==='static'||kind==='tunnel'){
     body.mode=mode==='static'?'static':'dynamic';
     body.host=q('#f_phost').value.trim();
@@ -4207,7 +4417,20 @@ async function submitProxy(id){
   const pw=q('#f_ppass')?q('#f_ppass').value:'';
   if(!id){body.password=pw;}
   else if(pw&&q('#f_ppass').dataset.dirty==='1'){body.password=pw;}
+  return saveProxy(id,body,kind==='paste'?nodes:'');
+}
+async function saveProxy(id,body,nodes=''){
+  const epoch=dialogEpoch;
+  const button=q('#dlgBox .row .btn-p');
+  if(button.disabled)return;
+  button.disabled=true;
   try{
+    if(body.kdl){
+      // 旧版后端会静默丢弃 kdl 字段。写入前核对能力，避免旧版 PATCH 只修改名称。
+      const capabilities=await api('/api/admin/proxies');
+      if(epoch!==dialogEpoch)return;
+      if(!capabilities.kdl_supported)return alert('当前后端未加载快代理 SDK 预设，请更新后端代码、安装依赖并重启服务，再刷新页面');
+    }
     if(id){
       await api('/api/admin/proxies/'+encodeURIComponent(id),{method:'PATCH',body});
       if(nodes){
@@ -4217,7 +4440,10 @@ async function submitProxy(id){
       }
     }else await api('/api/admin/proxies',{method:'POST',body});
   }catch(e){return alert(dialogText`${e.message}`);}
-  hide('dlg');loadProxies();
+  finally{button.disabled=false;}
+  if(id)delete proxyProbeCache[id];
+  if(epoch===dialogEpoch)hide('dlg');
+  loadProxies();
 }
 async function delProxy(id){
   const p=proxyCache.find(x=>x.id===id);
@@ -4785,7 +5011,7 @@ async function copy(text){
   }
 }
 
-function showDlg(html){dialogEpoch++;stopAppleProgress();if(typeof closeModelList==='function')closeModelList();if(typeof closePriorityList==='function')closePriorityList();q('#dlgBox').innerHTML=html;show('dlg');}
+function showDlg(html){dialogEpoch++;stopLoginProgress();if(typeof closeModelList==='function')closeModelList();if(typeof closePriorityList==='function')closePriorityList();q('#dlgBox').innerHTML=html;show('dlg');}
 
 /* ---- 压力测试 ---- */
 let stressPollTimer=null;
@@ -4844,7 +5070,7 @@ async function startStress(){
 sideMiniView();
 (async function boot(){
   await rememberPageVersion();
-  try{ await api('/api/admin/accounts'); hide('loginMask'); shellEnter(); refresh(); checkUpdateBadge(); }
+  try{ const initial=await api('/api/admin/accounts');loginPlatforms=initial.login_platforms||{}; hide('loginMask'); shellEnter(); refresh(); checkUpdateBadge(); }
   catch(e){ /* 401 已在 api() 内触发 showLogin */ }
 })();
 timer=setInterval(()=>{if(autoRefresh)refresh();},10000);

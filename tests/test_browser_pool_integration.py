@@ -13,7 +13,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _stubs():
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError", "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
 
@@ -23,13 +23,14 @@ def _stubs():
         raise RuntimeError("stub")
     v.generate_video = _gen
     v.resume_video = _resume
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
 
     yield
 
 
 def _seed_accounts(tmp_path):
-    import browser_pool, proxy_store
+    from dola_pool.scheduling import browser_pool
+    from dola_pool.network import proxy_store
     import config
     config.POOL_DB_PATH = str(tmp_path / "pool_usage.db")
     proxy_store.DB_PATH = Path(config.POOL_DB_PATH)
