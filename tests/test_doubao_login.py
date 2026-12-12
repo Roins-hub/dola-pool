@@ -1,0 +1,220 @@
+"""豆包扫码只走独立窗口，验证和入池复用 Cookie 账号。"""
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi import HTTPException
+
+
+@pytest.fixture
+def srv(monkeypatch):
+    import server
+
+    monkeypatch.setattr(server, "_admin_auth", lambda key: None)
+    monkeypatch.setattr(server, "JOBS", {})
+    monkeypatch.setattr(server, "ADD_ACCOUNT_SEM", asyncio.Semaphore(1))
+    monkeypatch.setattr(server, "ADD_SEM_HOLDER", {"what": ""})
+    monkeypatch.setattr(server, "pool", Mock(accounts=[]))
+    monkeypatch.setattr(server, "validate_proxy_ids", lambda ids: ids)
+    monkeypatch.setattr(server, "get_account_proxy", lambda name: None)
+    monkeypatch.setattr(server, "set_account_proxy", Mock())
+    monkeypatch.setattr(server.cred_store, "store", Mock(side_effect=AssertionError))
+    return server
+
+
+@pytest.mark.parametrize("fields", [
+    {"site": "dola", "login_method": "qr"},
+    {"site": "doubao", "email": "user@example.invalid"},
+    {"site": "doubao", "login_method": "apple", "password": "x"},
+    {"site": "doubao", "login_method": "qr", "cookie_skip_verify": True},
+    {"site": "doubao", "login_method": "qr", "cookies": "[]"},
+    {"site": "doubao", "login_method": "cookie", "cookies": '[{"name":"a","value":"x","domain":".dola.com"}]'},
+    {"site": "dola", "cookies": '[{"name":"a","value":"x","domain":".doubao.com"}]'},
+])
+def test_incompatible_method_rejected_before_job(srv, fields):
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(srv.admin_account_add(srv.AccountAdd(name="newqr", **fields)))
+    assert error.value.status_code == 400
+    assert not srv.JOBS
+
+
+@pytest.mark.parametrize("site", ["dola", "doubao"])
+def test_single_site_cookie_bundle(site):
+    from dola_pool.identity.cookie_login import validate_cookie_site
+
+    entry = {"name": "test", "value": "dummy", "domain": f"www.{site}.com"}
+    validate_cookie_site({"cookies": [entry]}, site)
+    other = "dola" if site == "doubao" else "doubao"
+    with pytest.raises(ValueError):
+        validate_cookie_site([entry, {**entry, "domain": f".{other}.com"}], site)
+    with pytest.raises(ValueError):
+        validate_cookie_site([{**entry, "domain": f"{site}.com.example.org"}], site)
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_qr_add_uses_cookie_verification(srv, monkeypatch, verified):
+    cookies = [{"name": "sessionid", "domain": ".doubao.com", "value": "private-test"}]
+    bind = Mock()
+    monkeypatch.setattr(srv, "bind_selected_proxy", bind)
+    monkeypatch.setattr(srv, "import_cookie_account", AsyncMock(return_value={"verified": verified}))
+
+    async def login(name, stage):
+        bind.assert_called_once_with(name, "proxy1")
+        stage("等待扫码")
+        assert srv.JOBS[name]["stage"] == "等待扫码"
+        return cookies
+
+    monkeypatch.setattr(srv, "doubao_login_flow", login)
+
+    async def run():
+        result = await srv.admin_account_add(srv.AccountAdd(
+            name="newqr", site="doubao", login_method="qr", proxy_id="proxy1"))
+        assert result["job"] == "running"
+        async with asyncio.timeout(3):
+            while srv.JOBS["newqr"]["status"] == "running":
+                await asyncio.sleep(0.01)
+
+    asyncio.run(run())
+    assert srv.JOBS["newqr"]["status"] == "success"
+    assert "private-test" not in json.dumps(srv.JOBS)
+    srv.import_cookie_account.assert_awaited_once_with("newqr", cookies, require_login=True)
+    srv.pool.set_source.assert_called_once_with("newqr", "cookie")
+    srv.pool.set_login_status.assert_called_once_with("newqr", verified)
+
+
+def test_closed_window_does_not_add_account(srv, monkeypatch):
+    from dola_pool.identity.doubao_login import WindowClosed
+
+    monkeypatch.setattr(srv, "doubao_login_flow", AsyncMock(side_effect=WindowClosed("已取消")))
+    monkeypatch.setattr(srv, "bind_selected_proxy", Mock())
+    async def add():
+        await srv.admin_account_add(srv.AccountAdd(name="newqr", site="doubao", login_method="qr", proxy_id="p1"))
+        await srv.LOGIN_TASKS["newqr"]
+    asyncio.run(add())
+    srv.set_account_proxy.assert_called_once_with("newqr", None)
+    assert srv.JOBS["newqr"]["status"] == "failed"
+    assert srv.JOBS["newqr"]["phase"] == "cancelled"
+    srv.pool.ensure_account.assert_not_called()
+    assert not srv.ADD_ACCOUNT_SEM.locked()
+
+
+def test_wait_for_confirmation(monkeypatch):
+    from dola_pool.identity import doubao_login
+
+    cookies = [{"name": "sessionid", "value": "test"}]
+    context = SimpleNamespace(pages=[object()], cookies=AsyncMock(side_effect=[[], cookies]))
+    monkeypatch.setattr(doubao_login.asyncio, "sleep", AsyncMock())
+    assert asyncio.run(doubao_login._wait_for_login(context)) == cookies
+    context.cookies.assert_called_with(doubao_login.DOUBAO_CHAT)
+    context.pages.clear()
+    with pytest.raises(doubao_login.DoubaoLoginError):
+        asyncio.run(doubao_login._wait_for_login(context))
+
+
+def test_delayed_dialog_retries_then_leaves_user_in_control(monkeypatch):
+    from dola_pool.identity import doubao_login
+
+    cookies = [{"name": "sessionid", "value": "test"}]
+    context = SimpleNamespace(pages=[object()], cookies=AsyncMock(side_effect=[[], [], [], [], cookies]))
+    prompt = AsyncMock(side_effect=[False, False, True])
+    monkeypatch.setattr(doubao_login, "_try_login_dialog", prompt)
+    monkeypatch.setattr(doubao_login.asyncio, "sleep", AsyncMock())
+    messages = []
+    assert asyncio.run(doubao_login._wait_for_login(context, object(), messages.append)) == cookies
+    assert prompt.await_count == 3
+    assert len(messages) == 2 and "等待" in messages[0] and "已打开" in messages[1]
+
+
+def test_missing_dialog_still_permits_manual_login(monkeypatch):
+    from dola_pool.identity import doubao_login
+
+    cookies = [{"name": "sessionid", "value": "test"}]
+    context = SimpleNamespace(pages=[object()], cookies=AsyncMock(side_effect=[[], cookies]))
+    prompt = AsyncMock(return_value=False)
+    monkeypatch.setattr(doubao_login, "_try_login_dialog", prompt)
+    monkeypatch.setattr(doubao_login, "OPEN_DIALOG_SECONDS", 0)
+    monkeypatch.setattr(doubao_login.asyncio, "sleep", AsyncMock())
+    messages = []
+    page = object()
+    assert asyncio.run(doubao_login._wait_for_login(context, page, messages.append)) == cookies
+    prompt.assert_awaited_once_with(page, click_login=False)
+    assert all("已打开" not in message for message in messages)
+
+
+def test_login_dialog_handles_promo_and_narrow_layout():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    # 全量用例会替换浏览器模块，独立进程保证这里使用真实 Chromium。
+    harness = Path(__file__).with_name("doubao_dialog_harness.py")
+    result = subprocess.run([sys.executable, "-X", "utf8", str(harness)],
+                            capture_output=True, text=True, encoding="utf-8", timeout=30)
+    if result.returncode == 77:
+        pytest.skip("Chromium is not installed")
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(("cause", "message"), [
+    ("net::ERR_PROXY_CONNECTION_FAILED", "代理连接失败"),
+    ("net::ERR_TUNNEL_CONNECTION_FAILED", "代理连接失败"),
+    ("net::ERR_NAME_NOT_RESOLVED", "无法加载豆包登录页"),
+    ("net::ERR_CONNECTION_TIMED_OUT", "等待豆包首页响应超时"),
+    ("net::ERR_CERT_AUTHORITY_INVALID", "HTTPS 安全连接失败"),
+    ("Target page, context or browser has been closed", "窗口已关闭"),
+    (407, "代理认证失败"),
+    (503, "HTTP 503"),
+])
+def test_qr_navigation_errors_are_safe_and_specific(monkeypatch, tmp_path, cause, message):
+    from dola_pool.identity import doubao_login
+    from dola_pool.network.account_transport import redact_error
+
+    monkeypatch.chdir(tmp_path)
+    proxy = {"server": "http://example.invalid:7890"}
+    monkeypatch.setattr(doubao_login, "proxy_kwargs_for", lambda name: proxy)
+    goto = AsyncMock()
+    if isinstance(cause, int):
+        goto.return_value = SimpleNamespace(status=cause)
+    else:
+        goto.side_effect = RuntimeError(f"{cause} https://example.invalid/private-test")
+
+    @asynccontextmanager
+    async def window(platform, selected):
+        assert selected is proxy
+        yield SimpleNamespace(new_page=AsyncMock(return_value=SimpleNamespace(goto=goto)))
+
+    monkeypatch.setattr(doubao_login, "login_window", window)
+    stage = Mock()
+    error = doubao_login.WindowClosed if message == "窗口已关闭" else doubao_login.DoubaoLoginError
+    with pytest.raises(error, match=message) as exc:
+        asyncio.run(doubao_login.doubao_login_flow("acc1", stage))
+    assert "private-test" not in str(exc.value)
+    assert "[REDACTED]" not in redact_error(exc.value)
+    goto.assert_awaited_once()
+    stage.assert_not_called()
+
+
+@pytest.mark.parametrize("second_ok", [True, False])
+def test_first_response_retries_once_on_same_page(second_ok):
+    from dola_pool.identity import doubao_login
+
+    failed = RuntimeError("net::ERR_EMPTY_RESPONSE https://example.invalid/private-test")
+    page = SimpleNamespace(goto=AsyncMock(side_effect=[
+        failed, SimpleNamespace(status=200) if second_ok else failed,
+    ]))
+    messages = []
+    run = doubao_login._open_login(page, messages.append, via_proxy=True)
+    if second_ok:
+        asyncio.run(run)
+    else:
+        with pytest.raises(doubao_login.DoubaoLoginError, match="当前代理.*ERR_EMPTY_RESPONSE") as error:
+            asyncio.run(run)
+        assert "private-test" not in str(error.value)
+    assert len(messages) == 1 and "原线路" in messages[0]
+    first, second = page.goto.await_args_list
+    assert first.args == second.args == (doubao_login.DOUBAO_CHAT,)
+    assert first.kwargs["wait_until"] == second.kwargs["wait_until"] == "commit"
+    assert 0 < second.kwargs["timeout"] <= first.kwargs["timeout"] <= 15000

@@ -6,7 +6,7 @@
 import asyncio
 import sys
 
-from browser import check_login_state
+from dola_pool.automation.browser import check_login_state
 
 
 async def main():

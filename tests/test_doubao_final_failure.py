@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-import doubao_gen
-from generation_errors import UpstreamGenerationFailed
+from dola_pool.generation import doubao_gen
+from dola_pool.dialogue.generation_errors import UpstreamGenerationFailed
 from test_doubao import CONFIRM, FREE_ACCEPTED, _FakeDP, _gen
 
 VOIDED = "视频生成失败，生成额度未扣除。"
@@ -111,7 +111,7 @@ def test_background_retrieval_stops_on_failed_card(monkeypatch, tmp_path):
 
 
 def test_failure_text_does_not_lock_the_account():
-    from browser_pool import classify_upstream_failure
+    from dola_pool.scheduling.browser_pool import classify_upstream_failure
     error = UpstreamGenerationFailed("上游生成失败", VOIDED, code="710082023", conversation_id="c",
                                      retryable=False, not_charged=True)
     assert classify_upstream_failure(str(error)) == "other"
@@ -119,7 +119,7 @@ def test_failure_text_does_not_lock_the_account():
 
 def test_reported_reply_keeps_the_real_diagnostic(monkeypatch, tmp_path):
     """Issue 原文端到端：错误码来自异常，诊断来自会话里的真实卡片。"""
-    import upstream_error
+    from dola_pool.dialogue import upstream_error
     short_timeout(monkeypatch)
     dp = _FakeDP([(0, FREE_ACCEPTED, []), (0, VOIDED, [], failed_ext(failure_reason="cta_limit"))])
     with pytest.raises(UpstreamGenerationFailed) as failure:
@@ -162,7 +162,7 @@ def with_raw_request(dp):
 
 
 def no_ai(monkeypatch):
-    import dola_responder
+    from dola_pool.dialogue import dola_responder
     monkeypatch.setattr(dola_responder, "enabled", lambda: True)
 
     async def never(*a, **k):
@@ -185,8 +185,8 @@ def test_authorization_card_is_confirmed_like_the_web_button(monkeypatch, tmp_pa
 
 
 def authorization_failure(monkeypatch, tmp_path, script, *, enabled=True):
-    from generation_errors import UpstreamReplyError, portrait_refusal
-    import failure_text
+    from dola_pool.dialogue.generation_errors import UpstreamReplyError, portrait_refusal
+    from dola_pool.dialogue import failure_text
     short_timeout(monkeypatch)
     no_ai(monkeypatch)
     monkeypatch.setattr(doubao_gen.config, "DOUBAO_CONFIRM_MATERIAL_AUTH", enabled)
@@ -253,8 +253,8 @@ def test_authorization_confirmation_resends_the_task_reference_images(monkeypatc
 @pytest.mark.parametrize("action", ["stop", "wait"])
 def test_ai_first_judges_the_authorization_card_before_the_program_confirms(monkeypatch, tmp_path, action):
     # 2026-12-05：AI 优先时授权卡先给 AI 判断能否继续；判结束就不点确认，判等待由程序点确认
-    import dola_responder
-    from generation_errors import UpstreamReplyError
+    from dola_pool.dialogue import dola_responder
+    from dola_pool.dialogue.generation_errors import UpstreamReplyError
     seen = []
     async def analyze(text, **kwargs):
         seen.append(kwargs)

@@ -11,17 +11,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def _stubs():
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError", "LoginExpiredError",
                 "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
     v.generate_video = lambda *a, **k: None
     v.resume_video = lambda *a, **k: None
-    sys.modules.setdefault("video_worker_ui", v)
+    sys.modules.setdefault("dola_pool.automation.video_worker_ui", v)
 
 
 _stubs()
-import pure_api_gen  # noqa: E402
+from dola_pool.generation import pure_api_gen  # noqa: E402
 
 
 class FakePoll:

@@ -51,15 +51,16 @@
 
 ### 2.1 账号（号池）
 
-一个 dola.com 账号 = 号池里的一个“号”，在面板里叫 `acc1`、`acc2`……
+一个 Dola 或豆包账号对应号池里的一个“号”，在面板里叫 `acc1`、`acc2`……
 
-添加账号有三种方式：
+在「添加账号」里先选择平台，面板会显示该平台支持的方式。
 
 | 方式 | 需要什么 | 适合 |
 |---|---|---|
-| **Google 登录** | Google 邮箱 + 密码 + TOTP 二步验证密钥 | 手里有 Google 账号，让服务器自动登录 |
-| **Apple 登录** | Apple 账号 + 密码 + 账号代理；按需输入六位验证码 | 通过 Dola 网页的 Apple 官方授权入口登录 |
-| **Cookie 导入** | 浏览器里已登录 dola.com 后导出的 Cookie | 已经在自己电脑上登好了号 |
+| **Dola · Google 登录** | Google 邮箱、密码和 TOTP 二步验证密钥 | 让服务器自动登录 |
+| **Dola · Apple 登录** | Apple 账号、密码和账号代理，按需输入六位验证码 | 通过 Dola 网页的 Apple 官方授权入口登录 |
+| **豆包 · 扫码登录** | 运行服务的电脑有可见桌面和 Chromium | 在豆包官网扫码确认后自动添加 |
+| **两平台 · Cookie 导入** | 从所选平台导出的 Cookie JSON | 已登录或使用无桌面服务器 |
 
 > Cookie 大约 **60 天**过期，过期后账号会被标成登录失效，需要重新导入。
 
@@ -176,6 +177,13 @@ Dola 2.0 工作模式的 15 / 30 秒任务使用下文的浏览器取回流程�
 
 ### 工作模式的超时取回与第二段重试
 
+本地或服务器使用工作模式时，在运行服务的 Python 环境中安装配套依赖并准备浏览器内核。使用与服务相同的系统用户执行以下命令，完成后重启服务。仅使用工作模式时可保留原有的 `DOLA_COOKIE_RUNTIME` 设置。
+
+```bash
+python -m pip install -r deploy-cloak-requirements.txt
+python -c "from cloakbrowser import ensure_binary; print(ensure_binary())"
+```
+
 面板“测试生成”可在“执行方式”选择“工作模式（work）”；客户接口传 `execution_mode: "work"`。豆包选择 `doubao-` 开头的模型，Dola 选择 `seedance-2.0-fast`。`chat` 固定用普通模式；默认“自动（auto）”时豆包按账号类型、Dola 按模型时长和面板开关选择，完整规则见 [`API.md`](API.md) 的「指定执行方式」。
 
 Dola 工作模式选择 15 秒后，可将“本次任务的视频条数”设为“同一任务 2 条”，让同一个账号在一个工作任务中生成两条独立视频。API 对应 `video_count: 2`。面板分别显示每条视频，结果和实际时长会持久化；上游只返回一条时保留该片并显示条数不符，不自动追加。
@@ -269,11 +277,15 @@ Python 从 UTF-8 文件读取 JSON 后通过 `requests.post(url, headers=headers
 
 进入「**账号管理**」：
 
-- **加一个号**：点「**＋ 添加账号**」
-  - 「Google 登录」标签：填邮箱、密码、TOTP 密钥 → 开始登录（服务器会自动开浏览器登录，需要几十秒）。
+- **加一个号**：点「**＋ 添加账号**」，先在「账号平台」选择 Dola 或豆包，再选添加方式。
+  - **豆包** 默认选择「扫码登录」。填写账号名，按需选代理，点「打开豆包扫码」。在运行服务的电脑上，用豆包或飞书 App 扫描官网窗口中的二维码并确认。首页连接中断时，服务会在原线路重试一次，首个响应的总等待上限为 15 秒。收到首页响应后，服务会在前 90 秒内重试打开登录框。也可以手动点「登录」，在窄窗口中切换到扫码登录。等待扫码时可以关闭官网窗口或在面板点「取消登录」。超过五分钟后需要重新发起。
+    登录后自动保存该账号的登录态并验证，账号来源显示为「Cookie 载入」。若显示未验证，请检查线路后点「验证」。需要可见桌面和 Patchright Chromium，远程无桌面或纯 API Docker 部署请用「Cookie 导入」。
+  - 关闭面板的进度弹窗后，任务仍在后台运行。可在账号列表点「查看登录进度」。
+  - **Dola** 默认选择「Google 登录」，也支持「Apple 登录」和「Cookie 导入」。
+  - 「Google 登录」标签：填邮箱、密码、TOTP 密钥 → 开始登录。服务端会加密保存凭据供自动重登使用。
   - 「Apple 登录」标签：选择账号代理，填 Apple 账号和密码 → 开始 Apple 登录。需要双重验证时，先在 Apple 受信任设备上允许登录，再在面板输入六位验证码；首次授权需要确认时点「确认继续授权」。关闭进度窗口后可在加号记录点「查看登录进度 / 处理登录验证」继续。等待上限 10 分钟，也可取消。
     Apple 密码和验证码仅在本次登录内存中使用，不写凭据库。成功后保存独立浏览器登录态，后续验证和生成使用该账号代理；失败或取消会清理本次临时目录。Apple 账号不参与 Google 自动重登，失效后需重新登录。需要浏览器运行环境，纯 API Docker 镜像不支持。额外安全挑战、通行密钥及 iPhone 授权目前请在官方页面完成后使用 Cookie 导入。
-  - 「Cookie 导入」标签：粘贴浏览器扩展（Cookie-Editor 等）导出的 Cookie JSON → 导入账号。
+  - 两个平台都可用「Cookie 导入」。粘贴浏览器扩展导出的 Cookie JSON，确保域名与所选平台一致，再点「导入账号」。
 - **一次加很多号**：点「**＋ 批量添加**」，三种模式：
   - **文本批量添加**：每行一个，格式 `账号名 邮箱 密码 TOTP`，也支持 `邮箱|密码`、`邮箱---密码`（账号名可省略，会自动叫 accN）。多个号会**排队逐个登录**，请耐心等。
   - **Cookie JSON 文件**：一次选多个 `.json` 文件，一个文件一个号，账号名默认取文件名。
@@ -536,7 +548,7 @@ dola 生成的每条视频，在 dola 服务器上本来就有**两个版本**�
 
 **① 从 dola 返回的数据里直接找（不依赖任何第三方）**
 
-- **浏览器路径**（Google 登录添加的账号）：出片后先调用 dola 自己的播放接口（`fallback_api`），把参数改成 `logo_type=unwatermarked`、`codec_type=8`，拿到无水印的 H.264 高码率版本（约 3 Mbps）。这一步失败时，再读取返回数据里 `video_model.video_list.*.main_url` 字段（base64 编码，解码后就是 `lr=unwatermarked` 链接），取码率最高的一个。代码在 `video_worker_ui.py` 的 `fetch_higher_bitrate_url()` 和 `video_worker.py` 的 `extract_unwatermarked_url()`。
+- **浏览器路径**（Google 登录添加的账号）：出片后先调用 dola 自己的播放接口（`fallback_api`），把参数改成 `logo_type=unwatermarked`、`codec_type=8`，拿到无水印的 H.264 高码率版本（约 3 Mbps）。这一步失败时，再读取返回数据里 `video_model.video_list.*.main_url` 字段（base64 编码，解码后就是 `lr=unwatermarked` 链接），取码率最高的一个。代码在 `dola_pool/automation/video_worker_ui.py` 的 `fetch_higher_bitrate_url()` 和 `dola_pool/automation/video_worker.py` 的 `extract_unwatermarked_url()`。
 - **纯 API 路径**（Cookie 导入的账号）：在 dola 返回的播放信息里查找带 `unwatermarked` 参数的链接。代码在 `protocol/dola_pure_api.py` 的 `find_direct_nowatermark_urls()`。
 
 **② 第三方去水印解析接口（纯 API 路径，默认关闭）**
@@ -696,7 +708,7 @@ DOLA_PURE_REMOVE_WATERMARK=0
 - 账号行点击「导出 Cookie」下载 `<账号名>.json`。勾选多个账号后点击「导出选中 Cookie」，下载 ZIP；每账号一个 JSON，`_export/manifest.json` 列出成功与失败项。
 - ZIP 解压后，用「批量添加 → Cookie JSON 文件」选择账号 JSON 重新导入（不要选择清单）。支持 Dola 与豆包 Cookie，保留同名不同域/路径的条目。文件包含登录凭据，请妥善保存。
 - 导出的是服务器已保存的 Cookie 快照，不执行在线验证、不打开浏览器，不保证 Cookie 仍有效。若有 Cloak 会话快照则优先使用；空快照视为退出登录，不回填旧数据。仅有浏览器 profile、没有 Cookie 快照的账号暂不支持导出。此功能不导出密码、TOTP、代理密码或浏览器完整存储。单次最多 500 账号、32 MB。
-- 添加账号的 Google 登录与 Cookie 导入表单均可选择一个已启用代理。批量添加的三种方式均支持勾选多个代理，按代理列表顺序轮流分配；重复账号跳过，不改动原绑定。不选保持默认代理行为。
+- 添加单个账号时可选择一个已启用代理，Apple 登录必须选择代理。批量添加的三种方式均支持勾选多个代理，按代理列表顺序轮流分配；重复账号跳过，不改动原绑定。不选保持默认代理行为。
 - 所选代理在首次登录/在线验证前绑定。队列执行时再次检查代理；已删除、已停用或没有可用节点的代理会报告失败。可在代理管理修复后重试。
 
 

@@ -23,13 +23,13 @@ def _stubs():
 
     pa.async_playwright = _no
     sys.modules.setdefault("patchright.async_api", pa)
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
                 "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
     v.generate_video = _no
     v.resume_video = _no
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
     yield
 
 
@@ -46,7 +46,7 @@ def _run(coro):
 @pytest.fixture
 def server(tmp_path, monkeypatch):
     import server as server_mod
-    import store as store_mod
+    from dola_pool.tasks import store as store_mod
     monkeypatch.setattr(server_mod, "_admin_auth", lambda key: None)
     monkeypatch.setattr(config, "DOWNLOAD_DIR", str(tmp_path / "dl"))
     (tmp_path / "dl").mkdir()

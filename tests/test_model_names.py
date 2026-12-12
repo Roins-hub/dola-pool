@@ -21,13 +21,13 @@ def _stubs():
 
     pa.async_playwright = _no
     sys.modules.setdefault("patchright.async_api", pa)
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
                 "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
     v.generate_video = _no
     v.resume_video = _no
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
     yield
 
 
@@ -58,7 +58,7 @@ def test_old_name_is_alias_and_public_name_is_fast():
 
 
 def test_pool_cost_and_routing_accept_fast_name():
-    import browser_pool
-    import pure_api_gen
+    from dola_pool.scheduling import browser_pool
+    from dola_pool.generation import pure_api_gen
     assert browser_pool.duration_cost("seedance-2.0-fast", 10) == browser_pool.duration_cost("seedance-2.0", 10)
     assert pure_api_gen._map_model("seedance-2.0-fast", 10) == "seedance_v2.0"

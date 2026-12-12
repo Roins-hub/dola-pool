@@ -14,7 +14,7 @@ import time
 import pytest
 
 import config
-import proxy_store
+from dola_pool.network import proxy_store
 
 
 IPDEEP_BODY = (
@@ -65,6 +65,56 @@ def _stub_extract(monkeypatch, body=IPDEEP_BODY, calls=None, batches=False):
 
 
 # ===== 解析 =====
+
+WHITE_LINK = "https://white.1024proxy.com/white/api?region=Rand&num=1&time=10&format=1&type=txt"
+
+
+@pytest.mark.parametrize(("link", "body", "seconds"), [
+    (WHITE_LINK, "192.0.2.1:8080\n", 600),
+    (WHITE_LINK.replace("time=10", "time=120").replace("txt", "json"),
+     '[{"host":"192.0.2.1","port":"8080"}]', 7200),
+])
+def test_1024proxy_white_api(monkeypatch, link, body, seconds):
+    calls = []
+    _stub_extract(monkeypatch, body, calls)
+    monkeypatch.setenv("DOLA_EXTRACT_NODE_TTL", "42")
+    pid = proxy_store.create_proxy("1024Proxy", "http", "", 0, mode="extract",
+                                   extract_url=link, extract_interval=60)["id"]
+    assert calls == []
+    proxy_store.set_account_proxy("account", pid)
+    assert proxy_store.proxy_url_for("account") == "http://192.0.2.1:8080"
+    assert proxy_store.proxy_url_for("account") == "http://192.0.2.1:8080"
+    assert calls == [link]
+    node, = proxy_store.list_nodes(pid)
+    assert node["expires_at"] - node["created_at"] == seconds
+
+
+def test_1024proxy_batch_skips_bad_rows(monkeypatch):
+    pid = _mk_extract(url=WHITE_LINK.replace("num=1", "num=3").replace("txt", "json"))["id"]
+    _stub_extract(monkeypatch, '[{"host":"192.0.2.1","port":8080},'
+                               '{"host":"192.0.2.2","port":70000},'
+                               '{"host":"192.0.2.3","port":"3128"}]')
+    assert proxy_store.fetch_extract_nodes(pid)["added"] == 2
+    assert {n["port"] for n in proxy_store.list_nodes(pid)} == {8080, 3128}
+
+
+@pytest.mark.parametrize("body", ["error:403", '{"code":403,"msg":"IP not in whitelist"}', "[]"])
+def test_1024proxy_error_is_not_a_node(monkeypatch, body):
+    pid = _mk_extract(url=WHITE_LINK)["id"]
+    _stub_extract(monkeypatch, body)
+    result = proxy_store.fetch_extract_nodes(pid)
+    assert not result["ok"] and "白名单" in result["error"]
+    assert not proxy_store.list_nodes(pid)
+
+
+def test_other_extract_urls_ignore_time(monkeypatch):
+    monkeypatch.setenv("DOLA_EXTRACT_NODE_TTL", "42")
+    pid = _mk_extract(url=WHITE_LINK.replace(".com/", ".com.example.org/"))["id"]
+    _stub_extract(monkeypatch, "192.0.2.1:8080")
+    assert proxy_store.fetch_extract_nodes(pid)["ok"]
+    node, = proxy_store.list_nodes(pid)
+    assert node["expires_at"] - node["created_at"] == 42
+
 
 def test_parse_ipdeep_line():
     nodes = proxy_store.parse_extract_lines(IPDEEP_BODY)
@@ -155,6 +205,51 @@ def test_accounts_get_distinct_nodes(tmp_path, monkeypatch):
     assert u1.startswith("http://d8449846000-") and "@gate.ipdeep.com:8080" in u1
     e1, e2 = proxy_store.egress_key_for("acc1"), proxy_store.egress_key_for("acc2")
     assert e1 != e2 and "#node" in e1
+
+
+def test_overlapping_requests_share_one_batch(monkeypatch):
+    import requests
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    pid = _mk_extract(extract_interval=60)["id"]
+    for account in ("one", "two"):
+        proxy_store.set_account_proxy(account, pid)
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        entered.set()
+        assert release.wait(3)
+        return _FakeResp(IPDEEP_BODY)
+
+    monkeypatch.setattr(requests, "get", get)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        one = workers.submit(proxy_store.proxy_url_for, "one")
+        assert entered.wait(3)
+        two = workers.submit(proxy_store.proxy_url_for, "two")
+        try:
+            assert not proxy_store.fetch_extract_nodes(pid)["ok"]
+        finally:
+            release.set()
+        assert one.result() != two.result()
+    assert len(calls) == 1
+    summary = proxy_store.node_pool_info(pid)
+    assert summary["free"] == 1 and summary["assigned"] == 2
+
+
+def test_probe_respects_automatic_interval_and_manual_extract_renews(monkeypatch):
+    pid = _mk_extract(extract_interval=60)["id"]
+    calls = []
+    _stub_extract(monkeypatch, calls=calls)
+    proxy_store._record_extract_result(pid, 0, "failed")
+    assert not proxy_store.probe_proxy_record(pid)["ok"] and not calls
+    assert proxy_store.fetch_extract_nodes(pid)["added"] == 3
+    result = proxy_store.fetch_extract_nodes(pid)
+    assert (result["added"], result["renewed"]) == (0, 3)
+    assert len(calls) == 2
 
 
 def test_node_is_sticky_per_account(tmp_path, monkeypatch):
@@ -305,7 +400,7 @@ def test_node_marked_dead_when_egress_unhealthy(tmp_path, monkeypatch):
     import sys
     import types as _types
 
-    v = _types.ModuleType("video_worker_ui")
+    v = _types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
                 "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
@@ -318,9 +413,9 @@ def test_node_marked_dead_when_egress_unhealthy(tmp_path, monkeypatch):
 
     v.generate_video = _g
     v.resume_video = _r
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
 
-    import browser_pool
+    from dola_pool.scheduling import browser_pool
     pid = _mk_extract()["id"]
     _stub_extract(monkeypatch)
     accounts_dir = tmp_path / "accounts" / "acc1"

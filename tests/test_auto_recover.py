@@ -31,13 +31,13 @@ def _stubs():
 
     pa.async_playwright = _no
     sys.modules.setdefault("patchright.async_api", pa)
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
                 "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
     v.generate_video = _no
     v.resume_video = _no
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
     yield
 
 
@@ -83,7 +83,7 @@ class FakeDola:
 
 
 def _fetch(tmp_path, monkeypatch, result):
-    import pure_api_gen
+    from dola_pool.generation import pure_api_gen
     fake = FakeDola(result)
     monkeypatch.setattr(pure_api_gen, "_dola", lambda: fake)
     state = tmp_path / "cookie_state.json"
@@ -139,7 +139,7 @@ class FakePool:
 
 def _server(tmp_path, monkeypatch, pool):
     import server as server_mod
-    import store as store_mod
+    from dola_pool.tasks import store as store_mod
     monkeypatch.setattr(config, "DOWNLOAD_DIR", str(tmp_path / "dl"))
     monkeypatch.setattr(config, "PUBLIC_BASE", "https://example.com")
     monkeypatch.setattr(config, "RECOVER_TIMEOUT_SECONDS", 600)

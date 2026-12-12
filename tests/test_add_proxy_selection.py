@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import account_proxy_selection as selection
+from dola_pool.network import account_proxy_selection as selection
 
 
 def run(coro):
@@ -38,9 +38,9 @@ def test_empty_node_pool_cannot_fall_back_to_default(monkeypatch):
 
 @pytest.mark.parametrize("proxy_id", ["p1", None])
 def test_cookie_first_probe_uses_selected_proxy(tmp_path, monkeypatch, proxy_id):
-    import account_transport
+    from dola_pool.network import account_transport
     import config
-    import cookie_login
+    from dola_pool.identity import cookie_login
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(config, "COOKIE_RUNTIME", "pure")
     monkeypatch.setattr(cookie_login, "browser_backend_available", lambda: (False, "test"))
@@ -53,7 +53,7 @@ def test_cookie_first_probe_uses_selected_proxy(tmp_path, monkeypatch, proxy_id)
         assert Path(state).exists()
         events.append(("probe", proxy))
         return True, ""
-    monkeypatch.setitem(sys.modules, "doubao_gen", SimpleNamespace(probe_login=probe))
+    monkeypatch.setitem(sys.modules, "dola_pool.generation.doubao_gen", SimpleNamespace(probe_login=probe))
     bundle = {"cookies": [{"name": "sessionid", "value": "test-only", "domain": ".doubao.com"}]}
     result = run(cookie_login.import_cookie_account("acc1", bundle, proxy_id=proxy_id))
     assert result["verified"] and events[-1] == ("probe", expected_proxy)
@@ -61,9 +61,9 @@ def test_cookie_first_probe_uses_selected_proxy(tmp_path, monkeypatch, proxy_id)
 
 @pytest.mark.parametrize("disabled", [True, False])
 def test_cookie_verification_skips_a_disabled_proxy_but_allows_no_binding(tmp_path, monkeypatch, disabled):
-    import account_transport
+    from dola_pool.network import account_transport
     import config
-    import cookie_login
+    from dola_pool.identity import cookie_login
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(config, "COOKIE_RUNTIME", "pure")
     monkeypatch.setattr(config, "ISOLATE_SHARED_EGRESS", True)
@@ -77,7 +77,7 @@ def test_cookie_verification_skips_a_disabled_proxy_but_allows_no_binding(tmp_pa
             pytest.fail("绑定的代理停用时不得请求登录验证接口")
         proxies.append(proxy or None)
         return True, ""
-    monkeypatch.setitem(sys.modules, "doubao_gen", SimpleNamespace(probe_login=probe))
+    monkeypatch.setitem(sys.modules, "dola_pool.generation.doubao_gen", SimpleNamespace(probe_login=probe))
     result = run(cookie_login.import_cookie_account("acc1", {"cookies": [
         {"name": "sessionid", "value": "test-only", "domain": ".doubao.com"}]}))
     if disabled:
@@ -88,7 +88,7 @@ def test_cookie_verification_skips_a_disabled_proxy_but_allows_no_binding(tmp_pa
 
 
 def test_batch_round_robin_skips_existing_cookie(monkeypatch):
-    import cookie_login
+    from dola_pool.identity import cookie_login
     monkeypatch.setattr(selection, "validate_proxy_ids", lambda ids: ids)
     assignments = []
     async def fake_import(name, data, **kwargs):
@@ -118,7 +118,12 @@ def test_google_binding_precedes_login(monkeypatch):
     monkeypatch.setattr(server, "add_account_flow", login)
     monkeypatch.setattr(server, "pool", SimpleNamespace(ensure_account=lambda *a: None,
         set_email=lambda *a: None, set_source=lambda *a: None, set_login_status=lambda *a: None))
-    run(server._run_add_job("acc1", "test@example.com", "test-only", "", proxy_id="p2"))
+    monkeypatch.setattr(server, "get_account_proxy", lambda name: None)
+    async def add():
+        service = server._login_service()
+        await service.start(*service.prepare(server.AccountAdd(
+            name="acc1", email="test@example.com", password="test-only", proxy_id="p2")))
+    run(add())
     assert server.JOBS["acc1"]["status"] == "success"
     assert events == [("bind", "p2"), ("login",)]
 
@@ -135,5 +140,9 @@ def test_single_cookie_job_passes_proxy_to_import(monkeypatch):
     monkeypatch.setattr(server, "ADD_SEM_HOLDER", {"what": ""})
     monkeypatch.setattr(server, "pool", SimpleNamespace(ensure_account=lambda *a: None,
         set_email=lambda *a: None, set_source=lambda *a: None, set_login_status=lambda *a: None))
-    run(server._run_add_job("acc1", "", "", "", cookies="[]", cookie_skip_verify=True, proxy_id="p1"))
+    async def add():
+        service = server._login_service()
+        await service.start(*service.prepare(server.AccountAdd(name="acc1", cookie_skip_verify=True,
+            cookies='[{"name":"a","value":"x","domain":".dola.com"}]', proxy_id="p1")))
+    run(add())
     assert seen == [{"require_login": False, "proxy_id": "p1"}]

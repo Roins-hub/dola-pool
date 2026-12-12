@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from cookie_export import account_bundle, build_export, CookieExportError
-from cookie_import import parse_cookie_header_text
+from dola_pool.identity.cookie_export import account_bundle, build_export, CookieExportError
+from dola_pool.identity.cookie_import import parse_cookie_header_text
 
 
 def save(root, name="acc1", domain=".doubao.com"):

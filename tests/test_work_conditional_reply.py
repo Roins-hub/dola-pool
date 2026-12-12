@@ -2,7 +2,7 @@
 import pytest
 
 from test_work_session import load_agent, Page, bot, session, video, wait
-from work_reply import without_conditions
+from dola_pool.dialogue.work_reply import without_conditions
 
 ASKING = [
     "`seedance_2.0_fast` 支持 5–15 秒，15 秒为其支持上限，可原生单段生成；9:16 在支持画幅内。\n"

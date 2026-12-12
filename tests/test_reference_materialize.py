@@ -15,7 +15,7 @@ import pytest
 from PIL import Image
 
 import config
-import media
+from dola_pool.media import references as media
 
 
 def _png_bytes(size: int = 48) -> bytes:

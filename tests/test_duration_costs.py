@@ -29,7 +29,7 @@ def _stubs():
 
     pa.async_playwright = _no
     sys.modules.setdefault("patchright.async_api", pa)
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError",
                 "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
@@ -39,7 +39,7 @@ def _stubs():
 
     v.generate_video = _gen
     v.resume_video = _gen
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
     yield
 
 
@@ -74,7 +74,7 @@ def test_duration_costs_env_override_parsing():
 
 
 def test_duration_cost_model_names_and_pair(monkeypatch):
-    import browser_pool
+    from dola_pool.scheduling import browser_pool
     assert browser_pool.duration_cost("seedance_v2.5", 10) == 4
     assert browser_pool.duration_cost("seedance-2.0", 10) == 4
     assert browser_pool.duration_cost("???", 5) == config.DEFAULT_CREDIT_COST    # 认不出 → 保守
@@ -120,7 +120,7 @@ def test_work_mode_30s_passes_every_submit_check(monkeypatch, model):
 
 
 def test_30s_without_work_mode_is_still_rejected(monkeypatch):
-    import browser_pool
+    from dola_pool.scheduling import browser_pool
     import server
     from fastapi import HTTPException
     monkeypatch.setattr(config, "WORK_15S_ENABLED", False)
@@ -137,7 +137,7 @@ def test_30s_without_work_mode_is_still_rejected(monkeypatch):
 # ---------------------------------------------------------------- 号池
 
 def _pool(tmp_path, monkeypatch, names=("acc1", "acc2")):
-    import browser_pool
+    from dola_pool.scheduling import browser_pool
     monkeypatch.setattr(config, "POOL_DB_PATH", str(tmp_path / "pool.db"))
     monkeypatch.setattr(config, "DAILY_LIMIT", 4)
     monkeypatch.setattr(browser_pool, "DAILY_LIMIT", 4)
@@ -216,14 +216,14 @@ def test_quote_refusal_with_almost_nothing_left_blocks(tmp_path, monkeypatch):
 
 
 def test_parse_quota_quote():
-    import browser_pool
+    from dola_pool.scheduling import browser_pool
     assert browser_pool.parse_quota_quote(
         "本次视频生成需要消耗 12 个视频生成额度，今日剩余 4 个视频生成额度") == (12, 4)
     assert browser_pool.parse_quota_quote("视频生成失败") is None
 
 
 def test_part_hints_never_mention_30_seconds():
-    import pure_api_gen
+    from dola_pool.generation import pure_api_gen
     assert all("30" not in h for h in pure_api_gen.PART_HINTS)
 
 
@@ -290,7 +290,7 @@ def test_expensive_job_can_use_half_account_with_enough_balance(tmp_path, monkey
 
 def test_v20_start_threshold_is_any_remaining_credit():
     """2.0：先 5 秒再 10 秒两条都出（acc38）→ 剩 2 点的号也能接 10 秒；2.5 仍按报价卡。"""
-    import browser_pool
+    from dola_pool.scheduling import browser_pool
     assert config.start_cost("seedance-2.0-fast", 10) == 2
     assert config.start_cost("seedance-2.0", 5) == 2
     assert config.start_cost("seedance-2.5", 10) == 4

@@ -277,20 +277,25 @@ DOLA_MIN_SUBMIT_INTERVAL_SECONDS=15
 
 | 路径 | 作用 |
 |---|---|
-| `server.py` | FastAPI 服务：客户接口、Ark 兼容接口、管理接口、任务执行 |
-| `browser_pool.py` | 号池调度：选号、换号重试、时限、额度与冷却 |
-| `pool.py` / `store.py` / `user_store.py` | 账号池、任务存储（SQLite）、管理员 |
-| `proxy_store.py` | 静态 / 动态代理管理与轮换 |
-| `pure_api_gen.py` / `protocol/` | 纯 HTTP 出片协议（dola；豆包站点配置在 `protocol/doubao_site.py`） |
-| `doubao_gen.py` / `image_gen.py` | 豆包号出视频、生图 |
-| `browser.py` / `video_worker_ui.py` | 浏览器自动化出片路径 |
-| `upstream_reply.py` / `dola_responder.py` | dola 追问的自动回复与 AI 代答 |
-| `upscale.py` | 视频超分 |
-| `object_storage.py` | 云存储桶转存（S3 兼容，V4 签名） |
-| `web/` | 管理面板前端 |
-| `deploy/` | 一键安装、一键更新脚本 |
-| `Dockerfile` / `docker-compose.yml` / `docker/` | Docker 镜像与编排 |
-| `tests/` | pytest 测试：`pip install pytest && pytest -q tests` |
+| [server.py](server.py) | 应用入口、路由和任务编排 |
+| [dola_pool/api/](dola_pool/api/) | 接口模型、参数解析和校验 |
+| [dola_pool/tasks/](dola_pool/tasks/) | SQLite 任务存储和结果组装 |
+| [dola_pool/scheduling/](dola_pool/scheduling/) | 账号池、并发、分组和额度 |
+| [dola_pool/generation/](dola_pool/generation/) | 模型路由、视频和图片生成 |
+| [dola_pool/automation/](dola_pool/automation/) | 浏览器会话和工作模式 |
+| [dola_pool/dialogue/](dola_pool/dialogue/) | 对话处理与错误解释 |
+| [dola_pool/identity/](dola_pool/identity/) | 账号导入、登录和管理员会话 |
+| [dola_pool/network/](dola_pool/network/) | 代理与连接管理 |
+| [dola_pool/media/](dola_pool/media/) | 参考图、视频元数据、超分和转存 |
+| [dola_pool/core/](dola_pool/core/) | 运行设置、服务状态和更新 |
+| [protocol/](protocol/) | 站点协议与 Node.js 脚本 |
+| [web/](web/) | 管理面板和接口文档 |
+| [scripts/](scripts/) | 独立诊断工具 |
+| [deploy/](deploy/) | 安装和更新脚本 |
+| [docker/](docker/) | 容器启动和更新脚本 |
+| [tests/](tests/) | 运行 `python -m pytest -q tests` |
+
+[代码结构与调用链](ARCHITECTURE.md)
 
 </details>
 

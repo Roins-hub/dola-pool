@@ -8,7 +8,6 @@
 管理面板：GET / -> web/index.html；管理接口 /api/admin/*。
 """
 import asyncio
-import aiohttp
 import base64
 import hashlib
 import json
@@ -16,62 +15,117 @@ import os
 import re
 import secrets
 import shutil
-import subprocess
+import threading
 import time
 import uuid
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Literal
 
+import aiohttp
 from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
-from fastapi.exception_handlers import http_exception_handler
-from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
-from compress import GzipTextMiddleware
-from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import config
-import openapi_docs
-import cred_store
-import failure_text
-import upstream_error
-from account_transport import http_proxy, redact_error
-import proxy_store
-import service_state
-import sites
-import updater
-import upscale
-import dola_responder
-import work_reply
-import runtime_settings
-import object_storage
-import threading
-import video_link
-from prompt_context import dispatch_prompt, reference_supplement
-from add_account import add_account_flow
-from apple_login import AppleLoginControl, apple_login_flow
-from cookie_login import import_cookie_account, import_cookie_accounts_from_text
-from cookie_export import CookieExportError, build_export
-from account_proxy_selection import bind_selected_proxy, validate_proxy_ids
-from credential_import import allocate_credentials, parse_account_text
-from browser_pool import (
-    ACTIVE_GROUPS,
-    GROUP_ABNORMAL,
-    GROUP_BUSY,
-    GROUP_COOLING,
-    GROUP_FULL,
-    GROUP_HALF,
-    GROUP_ORDER,
-    GROUP_PENDING,
-    GROUP_RISK,
-    AllAccountsLimitedError,
-    AllAccountsQuotaBlockedError,
-    BrowserPool,
+from dola_pool.identity import cred_store, user_store
+from dola_pool.identity.add_account import add_account_flow
+from dola_pool.identity.apple_login import apple_login_flow
+from dola_pool.identity.login.interaction import LoginControl
+from dola_pool.identity.login.models import LoginActions
+from dola_pool.identity.login.providers import default_registry
+from dola_pool.identity.login.service import LoginService
+from dola_pool.identity.cookie_export import CookieExportError, build_export
+from dola_pool.identity.cookie_login import import_cookie_account, import_cookie_accounts_from_text
+from dola_pool.identity.doubao_login import doubao_login_flow
+from dola_pool.identity.credential_import import allocate_credentials, parse_account_text
+from dola_pool.identity.user_store import create_user as user_create
+from dola_pool.identity.user_store import delete_user as user_delete
+from dola_pool.identity.user_store import get_user as user_get
+from dola_pool.identity.user_store import list_users as user_list
+from dola_pool.identity.user_store import update_user as user_update
+from dola_pool.identity.user_store import verify_login as user_verify
+from dola_pool.api import openapi_docs
+from dola_pool.api.admin_schemas import (
+    AccountAdd,
+    AccountPatch,
+    AccountProxyBind,
+    AdminLogin,
+    AdminUserCreate,
+    AdminUserUpdate,
+    LoginAnswer,
+    BatchAccountsBody,
+    BatchIds,
+    BatchProxyBody,
+    BatchUsers,
+    BindProxiesBody,
+    ConcurrencySettings,
+    CookieExportBody,
+    ImportTextBody,
+    KeyCreate,
+    KeyPatch,
+    PreferBody,
+    ProxyCreate,
+    ProxyNodesIn,
+    ProxyUpdate,
+    RecoverBody,
+    RenameAccount,
+    ResponderPatch,
+    RuntimeSettingsPatch,
+    StoragePatch,
+    StressRequest,
+    TestGenRequest,
+    UpdateRequest,
+    UpscaleRequest,
+    UpscaleSettingsPatch,
+    WeightBody,
+    Work15Patch,
 )
-from media import (
+from dola_pool.api.compress import GzipTextMiddleware
+from dola_pool.api.parsing import _data_url_from_upload as _data_url_from_upload
+from dola_pool.api.parsing import (
+    _deep_image_urls,
+    _log_image_fields,
+    _log_request_fields,
+    _map_ark_ratio,
+    _nested_value,
+    _normalize_image_refs,
+    _raw_from_multipart,
+    _request_resolution,
+    _resolve_ratio,
+)
+from dola_pool.api.schemas import (
+    ImageGenRequest,
+    TaskResponse,
+    VideoGenRequest,
+)
+from dola_pool.api.validation import (
+    DOLA_V20_PUBLIC,
+    SUPPORTED_DURATIONS,
+    _check_doubao_model,
+    _check_prompt_encoding,
+    _duration_cost,
+    _model_version,
+    _normalize_allowed_durations,
+    _pick_duration,
+    _public_model,
+    _reject_unaffordable,
+    _reject_unsupported_long,
+    _resolve_model_for_duration,
+    _supported_durations_for,
+    _v20_durations,
+)
+from dola_pool.api.validation import _duration_supported as _duration_supported
+from dola_pool.automation.stress_test import run_stress
+from dola_pool.core import runtime_settings, service_state, updater
+from dola_pool.dialogue import dola_responder, failure_text, upstream_error, work_reply
+from dola_pool.dialogue.prompt_context import dispatch_prompt, reference_supplement
+from dola_pool.generation import sites
+from dola_pool.media import metadata, object_storage, upscale, video_link
+from dola_pool.media.metadata import RATIO_TO_DIMENSIONS as RATIO_TO_DIMENSIONS
+from dola_pool.media.references import (
     cleanup_local_references,
     delete_reference_thumbnails,
     download_reference_images,
@@ -80,7 +134,10 @@ from media import (
     sweep_stale_references,
     validate_reference_urls,
 )
-from proxy_store import (
+from dola_pool.network import proxy_store
+from dola_pool.network.account_proxy_selection import bind_selected_proxy, validate_proxy_ids
+from dola_pool.network.account_transport import http_proxy, redact_error
+from dola_pool.network.proxy_store import (
     create_proxy,
     delete_proxy,
     get_account_proxy,
@@ -88,17 +145,18 @@ from proxy_store import (
     set_account_proxy,
     update_proxy,
 )
-from store import PendingTaskLimitExceeded, TaskQuotaExceeded, TaskStore
-from stress_test import run_stress
-import user_store
-from user_store import (
-    create_user as user_create,
-    delete_user as user_delete,
-    get_user as user_get,
-    list_users as user_list,
-    update_user as user_update,
-    verify_login as user_verify,
+from dola_pool.scheduling.browser_pool import (
+    AllAccountsLimitedError,
+    AllAccountsQuotaBlockedError,
+    BrowserPool,
 )
+from dola_pool.scheduling.concurrency import KeyConcurrencyLimiter
+from dola_pool.scheduling.groups import ACTIVE_GROUPS, GROUP_ORDER
+from dola_pool.tasks.results import (
+    _completion_fields,
+    _task_videos,
+)
+from dola_pool.tasks.store import PendingTaskLimitExceeded, TaskQuotaExceeded, TaskStore
 
 Path(config.DOWNLOAD_DIR).mkdir(parents=True, exist_ok=True)
 Path("web").mkdir(parents=True, exist_ok=True)
@@ -134,8 +192,10 @@ app.mount("/thumbs", StaticFiles(directory=config.THUMB_DIR), name="thumbs")
 
 # 后台 jobs（加号/验证），内存态
 JOBS: dict[str, dict] = {}
-APPLE_LOGINS: dict[str, AppleLoginControl] = {}
-APPLE_ADD_TASKS: dict[str, asyncio.Task] = {}
+AppleLoginAnswer = LoginAnswer  # 兼容旧版管理脚本
+LOGIN_REGISTRY = default_registry()
+LOGIN_CONTROLS: dict[str, LoginControl] = {}
+LOGIN_TASKS: dict[str, asyncio.Task] = {}
 # 账号级「测试生成」任务（内存态）：指定某个账号出片，观察是否成功
 TEST_JOBS: dict[str, dict] = {}
 # 账号登录态自动刷新（防抖：同一账号刷新间隔）
@@ -179,132 +239,8 @@ class _NoLimit:
 ADMIN_SESSIONS: dict[str, dict] = {}
 ADMIN_SESSION_TTL = 7 * 86400
 
-SIZE_TO_RATIO = {
-    "1280x720": "16:9", "1920x1080": "16:9",
-    "720x1280": "9:16", "1080x1920": "9:16",
-    "1024x1024": "1:1", "1440x1080": "4:3", "1080x1440": "3:4",
-    "1680x720": "21:9", "2520x1080": "21:9",
-}
 VIDEO_MAX_ATTEMPTS = config.VIDEO_MAX_ATTEMPTS  # 0 = 不限次数，在 TASK_DEADLINE 内持续换号
-SUPPORTED_DURATIONS = tuple(config.ALL_DURATIONS)  # (5, 10, 15, 30)
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
-
-
-RATIO_TO_DIMENSIONS = {
-    "16:9": (1280, 720), "9:16": (720, 1280),
-    "1:1": (1024, 1024), "4:3": (1440, 1080), "3:4": (1080, 1440),
-    "21:9": (1680, 720),
-}
-
-
-def _probe_with_ffprobe(path: str) -> dict | None:
-    """用 ffprobe 读取真实视频元数据；未安装或解析失败返回 None。"""
-    try:
-        proc = subprocess.run(
-            ["ffprobe", "-v", "quiet", "-print_format", "json",
-             "-show_format", "-show_streams", path],
-            capture_output=True, text=True, timeout=15,
-        )
-        if proc.returncode != 0:
-            return None
-        data = json.loads(proc.stdout or "{}")
-    except Exception:
-        return None
-    stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
-    fmt = data.get("format") or {}
-    meta = {}
-    if stream:
-        try:
-            meta["video_width"] = int(stream.get("width") or 0) or None
-            meta["video_height"] = int(stream.get("height") or 0) or None
-        except (TypeError, ValueError):
-            pass
-        dur = stream.get("duration") or fmt.get("duration")
-        try:
-            meta["video_duration"] = float(dur) if dur else None
-        except (TypeError, ValueError):
-            pass
-    bit_rate = fmt.get("bit_rate")
-    try:
-        meta["video_bitrate"] = int(bit_rate) if bit_rate else None
-    except (TypeError, ValueError):
-        pass
-    return {k: v for k, v in meta.items() if v is not None} or None
-
-
-def _video_metadata(local_path: str, duration: int | None, ratio: str | None) -> dict:
-    """出片完成后的视频元数据：优先 ffprobe 真实值，缺失时用任务记录推算。"""
-    meta: dict = {}
-    try:
-        meta["video_size"] = os.path.getsize(local_path)
-    except OSError:
-        pass
-    probed = _probe_with_ffprobe(local_path)
-    if probed:
-        meta.update(probed)
-    else:
-        w, h = RATIO_TO_DIMENSIONS.get(ratio or "", (0, 0))
-        if w and h:
-            meta["video_width"], meta["video_height"] = w, h
-        if duration:
-            meta["video_duration"] = float(duration)
-    if meta.get("video_size") and meta.get("video_duration"):
-        meta["video_bitrate"] = int(meta["video_size"] * 8 / meta["video_duration"])
-    return meta
-
-
-def _task_videos(row: dict) -> list[dict]:
-    try:
-        videos = json.loads(row.get("work_video_results") or "[]")
-    except (TypeError, ValueError):
-        return []
-    return [item for item in videos if isinstance(item, dict) and item.get("video_url")] if isinstance(videos, list) else []
-
-
-async def _completion_fields(task_id: str, result: dict, duration, ratio) -> dict:
-    """Completed-task fields: a downloaded file under /videos/, or a /v/ link to the upstream CDN."""
-    if result.get("videos"):
-        videos = [await _completion_fields(task_id, item, duration, ratio) for item in result['videos']]
-        return {**videos[0], "work_video_results": json.dumps(videos, ensure_ascii=False)}
-    if result.get("delivery") == "link":
-        meta = video_link.meta_from_model(result.get("video_model") or "", result.get("video_size"),
-                                          duration, ratio)
-        return {"video_url": f"{config.PUBLIC_BASE}/v/{task_id}.mp4", "video_link": result["video_url"],
-                "video_link_expires_at": result.get("link_expires_at"),
-                "video_model": result.get("video_model") or "",
-                **{k: v for k, v in meta.items() if v is not None}}
-    meta = await asyncio.to_thread(_video_metadata, result["local_path"], duration, ratio)
-    return {"video_url": f"{config.PUBLIC_BASE}/videos/{Path(result['local_path']).name}", **meta}
-
-
-class KeyConcurrencyLimiter:
-    """按 API Key 限制同时运行的任务；0 表示不限。"""
-
-    def __init__(self):
-        self._condition = asyncio.Condition()
-        self._active: defaultdict[str, int] = defaultdict(int)
-
-    def is_full(self, api_key_hash: str | None, limit: int) -> bool:
-        return bool(api_key_hash) and limit > 0 and self._active[api_key_hash] >= limit
-
-    async def acquire(self, api_key_hash: str | None, limit: int):
-        if not api_key_hash or limit <= 0:
-            return
-        async with self._condition:
-            while self._active[api_key_hash] >= limit:
-                await self._condition.wait()
-            self._active[api_key_hash] += 1
-
-    async def release(self, api_key_hash: str | None):
-        if not api_key_hash:
-            return
-        async with self._condition:
-            if self._active[api_key_hash] > 0:
-                self._active[api_key_hash] -= 1
-            if self._active[api_key_hash] == 0:
-                self._active.pop(api_key_hash, None)
-            self._condition.notify_all()
-
 
 
 key_limiter = KeyConcurrencyLimiter()
@@ -379,82 +315,7 @@ def _admin_auth(x_admin_key: str | None):
         raise HTTPException(401, "账号不可用，请重新登录")
 
 
-def _normalize_allowed_durations(values) -> list[int]:
-    if values is None:
-        return list(SUPPORTED_DURATIONS)
-    try:
-        normalized = sorted({int(value) for value in values})
-    except (TypeError, ValueError):
-        raise HTTPException(422, f"allowed_durations 必须是 {list(SUPPORTED_DURATIONS)} 的数组")
-    if not normalized or any(value not in SUPPORTED_DURATIONS for value in normalized):
-        raise HTTPException(
-            422, f"allowed_durations 只能包含 {list(SUPPORTED_DURATIONS)}，且至少选择一个"
-        )
-    return normalized
-
-
 # ===== 客户 API =====
-
-
-class VideoGenRequest(BaseModel):
-    model: str = "seedance-2.0-fast"
-    prompt: str = Field(..., min_length=1)
-    size: str | None = None
-    ratio: str | None = None
-    execution_mode: Literal["auto", "chat", "work"] = "auto"
-    video_count: Literal[1, 2] = 1
-    duration: int | None = Field(None, ge=4, le=30)
-    # 时长别名：new-api 的 sora/vinted 任务插件会把画布传来的 duration 统一改写成
-    # `seconds` 再转发到本服务，所以这里必须一起认；否则 30 秒请求会被当成「没带时长」
-    # 而落到默认 10 秒（画布「选 30 秒却生成 10 秒」就是这个原因）。
-    seconds: int | None = Field(None, ge=4, le=30)
-    duration_seconds: int | None = Field(None, ge=4, le=30)
-    # 想要的分辨率：720p（或不传）交 Dola 原片；1080p / 2k / 4k 在后台开启自动超分时出片后自动超分
-    resolution: str | None = None
-    # 参考图：兼容各画布工具的常见字段形态（字符串/数组/{"url": ...}）
-    reference_images: list[str] = Field(default_factory=list)
-    # 不传（或 null）= 按 DOLA_DEFAULT_REFERENCE_SOURCE：带参考图默认附加 AI 素材说明，纯文字不附加
-    reference_source: Literal["unspecified", "ai_generated"] | None = None
-    image_url: Any = None
-    image: Any = None
-    input_image: Any = None
-    input_images: Any = None
-
-
-class TestGenRequest(BaseModel):
-    """账号级「测试生成」：用指定账号跑一条真实出片，看该号能否成功。"""
-    prompt: str = Field(..., min_length=1)
-    model: str = "seedance-2.0-fast"
-    duration: int = Field(10, ge=4, le=30)
-    ratio: str | None = None
-    execution_mode: Literal["auto", "chat", "work"] = "auto"
-    video_count: Literal[1, 2] = 1
-    # 参考图 URL 或 data: URL，与客户任务的 reference_images 同样校验、下载；测试结束即删除
-    reference_images: list[str] = Field(default_factory=list)
-    # 号处于风控/限流暂停/没绑代理等状态时，先返回提醒；确认后带 force=true 再发
-    force: bool = False
-
-
-class TaskResponse(BaseModel):
-    id: str
-    status: str
-    model: str | None = None
-    prompt: str | None = None
-    video_url: str | None = None
-    videos: list[dict] | None = None
-    error: str | None = None
-    failure_code: str | None = None
-    upstream_error: dict | None = None
-    # 实际执行方式 chat / work；还没派到号、要看账号类型才能定的豆包 auto 任务显示 auto
-    execution_mode: str | None = None
-    # 排队/进度说明：客户端可以拿它显示「排队中，预计 N 分钟」。
-    # 字段是附加的（老客户端忽略即可，不影响原有 status/video_url 语义）。
-    progress: dict | None = None
-    # 管理员对这条视频做过超分（upscale.py）后的高清地址；没有超分时为 null。
-    video_url_hd: str | None = None
-    # 服务端认出的请求分辨率（720p / 1080p / 2k / 4k；没写或认不出为 null），以及自动超分的说明
-    resolution: str | None = None
-    upscale_note: str | None = None
 
 
 def _eta_text(seconds: int) -> str:
@@ -508,261 +369,6 @@ def _progress_payload(*, status: str, created_at: float | None, duration: int | 
         "eta_text": _eta_text(int(eta)) if eta else "",
         "message": message,
     }
-
-
-def _resolve_ratio(size, ratio):
-    if size and size in SIZE_TO_RATIO:
-        return SIZE_TO_RATIO[size]
-    return ratio
-
-
-# dola 网页上 2.0 只有「Seedance 2.0 Fast」（上游值 seedance_v2.0），对外就叫 seedance-2.0-fast；
-# 旧名 seedance-2.0 仍然收（兼容老接法 / new-api 的模型重定向），按 2.0 Fast 处理，但不再列出。
-# 内部的版本标识（计价表 MODEL_COSTS / DURATION_COSTS 的键）保持 "seedance-2.0" 不变。
-DOLA_V20_PUBLIC = "seedance-2.0-fast"
-
-
-def _public_model(version: str) -> str:
-    """内部版本标识 → 对外模型名（落库、返回给调用方、面板显示）。"""
-    return DOLA_V20_PUBLIC if version == "seedance-2.0" else version
-
-
-def _model_version(model) -> str | None:
-    """识别请求里显式声明的 seedance 版本；无法识别返回 None（交给时长规则选择）。"""
-    m = (model or "").lower().replace("_", "-")
-    if "2.5" in m or "2-5" in m:
-        return "seedance-2.5"
-    if "2.0" in m or "2-0" in m or "v2.0" in m:
-        return "seedance-2.0"
-    return None
-
-
-def _v20_durations(execution_mode="auto"):
-    """2.0 能下发的时长；15 / 30 秒是工作模式的，普通模式（chat）没有。"""
-    return config.V20_BASE_DURATIONS if execution_mode == "chat" else config.V20_DURATIONS
-
-
-def _resolve_model_for_duration(model, duration, execution_mode="auto") -> str | None:
-    """模型-时长组合归一化；无法组合时返回 None。
-
-    - 请求里写明了 2.5/2.0 版本 → 只允许该版本支持的时长，避免悄悄换型号。
-    - 模型名无法识别（如 __schema_probe_invalid_model__）→ 按时长挑一个能生成的版本：
-      5/10/15 秒走 seedance-2.0，30 秒与非原生时长走 seedance-2.5；
-      10 秒两种都支持时默认 seedance-2.0（消耗点数更低）。
-    """
-    try:
-        duration = int(duration)
-    except (TypeError, ValueError):
-        return None
-    version = _model_version(model)
-    if version is None:
-        if duration in _v20_durations(execution_mode):
-            version = "seedance-2.0"
-        else:
-            # 30 秒一直是 2.5；任意时长（非原生档位）也只有 2.5 能出。
-            version = "seedance-2.5"
-    if version == "seedance-2.0" and duration not in _v20_durations(execution_mode):
-        return None   # 2.0-fast 只出 V20_DURATIONS 里的档位（2026-10-29 起只剩 5/10 秒）
-    if not _duration_supported(version, duration):
-        return None
-    return version
-
-
-def _supported_durations_for(version: str, execution_mode="auto") -> list[int]:
-    """某个 seedance 版本当前能下发的时长。
-
-    用 config.all_durations() 而不是模块级常量 ALL_DURATIONS：后者是 import 时
-    求值的快照，运行期调整 NATIVE_DURATION_MAX 不会反映出来。
-    """
-    if version == "seedance-2.5":
-        return config.all_durations()
-    return list(_v20_durations(execution_mode))
-
-
-def _duration_supported(version: str, duration: int) -> bool:
-    """时长在当前白名单下是否可下发。
-
-    原生档位**永远放行** —— 尤其 30 秒，绝不能被 NATIVE_DURATION_MAX 夹掉
-    （夹了就是把 30 秒片悄悄变成 15 秒片，线上主力流量会崩）。
-    非原生档位只在开了任意时长、落在区间内、且走 2.5 时才放行。
-    """
-    if duration in config.NATIVE_DURATIONS:
-        return True
-    if config.NATIVE_DURATION_MAX <= 0:
-        return False
-    if not (config.MIN_DURATION <= duration <= config.NATIVE_DURATION_MAX):
-        return False
-    return version == "seedance-2.5"
-
-
-def _normalize_model(model: str) -> str:
-    """宽松归一化：显式 2.5 → seedance-2.5，其余一律 seedance-2.0。"""
-    return _model_version(model) or "seedance-2.0"
-
-
-def _duration_cost(model: str, duration: int) -> int:
-    """单次出片消耗的额度点数：只看模型，不看时长（对齐 dola-pool-cookie）。
-
-    未知模型按最贵的 DEFAULT_CREDIT_COST 算。旧实现是「矩阵查不到就返回 1 点」，
-    属于**少扣**：一旦放开任意时长，每个未登记的 (模型, 时长) 组合都会被按 1 点
-    记账，一个号一天能跑 4 条。duration 参数保留仅为兼容调用方签名。
-    """
-    return config.MODEL_COSTS.get(_normalize_model(model), config.DEFAULT_CREDIT_COST)
-
-
-def _pick_duration(requested, allowed: list[int]) -> int:
-    """把 Ark 请求的时长映射到允许档位，优先取不小于请求值的档位。"""
-    try:
-        requested = max(1, int(requested or 0))
-    except (TypeError, ValueError):
-        requested = 10
-    allowed = sorted(allowed) or list(SUPPORTED_DURATIONS)
-    for duration in allowed:
-        if duration >= requested:
-            return duration
-    return allowed[-1]
-
-
-def _normalize_image_refs(*fields) -> list[str]:
-    """兼容各画布工具常见的图片字段形态（字符串/列表/{"url": ...}）。"""
-    out: list[str] = []
-    for value in fields:
-        if value is None:
-            continue
-        if isinstance(value, str):
-            if value.strip():
-                out.append(value.strip())
-        elif isinstance(value, dict):
-            url = value.get("url")
-            if isinstance(url, str) and url.strip():
-                out.append(url.strip())
-        elif isinstance(value, list):
-            for item in value:
-                if isinstance(item, str) and item.strip():
-                    out.append(item.strip())
-                elif isinstance(item, dict):
-                    url = item.get("url")
-                    if isinstance(url, str) and url.strip():
-                        out.append(url.strip())
-    seen = set()
-    return [u for u in out if not (u in seen or seen.add(u))]
-
-
-def _deep_image_urls(value, out: list[str] | None = None, depth: int = 0) -> list[str]:
-    """递归抓取请求里任意层级的图片 URL（兼容画布工具的各种嵌套格式）。"""
-    if out is None:
-        out = []
-    if depth > 8 or len(out) >= 20 or value is None:
-        return out
-    if isinstance(value, str):
-        s = value.strip()
-        if s.startswith(("http://", "https://", "data:image/")) and s not in out:
-            out.append(s)
-        return out
-    if isinstance(value, dict):
-        keys = [str(k).lower() for k in value]
-        has_image_ctx = (
-            any("image" in k or "ref" in k or "参考" in k for k in keys)
-            or "image" in str(value.get("type", "")).lower()
-        )
-        for k, v in value.items():
-            kk = str(k).lower()
-            if isinstance(v, str):
-                s = v.strip()
-                if ((has_image_ctx or kk in ("url", "uri", "image", "image_url", "file_url", "src"))
-                        and s.startswith(("http://", "https://", "data:image/")) and s not in out):
-                    out.append(s)
-            elif isinstance(v, (dict, list)):
-                _deep_image_urls(v, out, depth + 1)
-        return out
-    if isinstance(value, list):
-        for x in value:
-            _deep_image_urls(x, out, depth + 1)
-    return out
-
-
-RESOLUTION_KEYS = ("resolution", "quality", "video_resolution", "output_resolution",
-                   "video_quality", "definition")
-RESOLUTION_NESTS = ("metadata", "extra_body", "parameters", "params", "options", "config",
-                    "generation_config", "extra", "input", "settings")
-_RESOLUTION_FLAG = re.compile(r"(?:^|\s)--(?:resolution|rs)\s+(\S+)")
-
-
-def _request_resolution(raw, prompt: str = "") -> tuple[str | None, str, str]:
-    """请求里要的分辨率 → (原始写法, 去掉 --resolution 后的提示词, 来源字段)。
-
-    客户端放的位置五花八门：顶层 resolution / quality，new-api 之类塞在 metadata / extra_body，
-    也有写在提示词里的 --resolution 1080p / --rs 1080p（这段从提示词去掉，不发给 dola）。
-    只认 upscale.normalize_resolution 认得出的值；认不出的（如 quality=high）当没写。
-    """
-    raw = raw if isinstance(raw, dict) else {}
-    places = [("", raw)] + [(f"{nest}.", raw[nest]) for nest in RESOLUTION_NESTS
-                            if isinstance(raw.get(nest), dict)]
-    for prefix, place in places:
-        for key in RESOLUTION_KEYS:
-            value = place.get(key)
-            if isinstance(value, (str, int)) and upscale.normalize_resolution(value):
-                return str(value), _strip_resolution_flag(prompt), prefix + key
-    flag = _RESOLUTION_FLAG.search(prompt or "")
-    if flag and upscale.normalize_resolution(flag.group(1)):
-        return flag.group(1), _strip_resolution_flag(prompt), "prompt --resolution"
-    return None, prompt, ""
-
-
-def _nested_value(raw, keys) -> str | None:
-    """顶层优先，再找 metadata / extra_body 等常见嵌套位置里的同名字段（比例、尺寸）。"""
-    raw = raw if isinstance(raw, dict) else {}
-    places = [raw] + [raw[nest] for nest in RESOLUTION_NESTS if isinstance(raw.get(nest), dict)]
-    for place in places:
-        for key in keys:
-            value = place.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-    return None
-
-
-def _strip_resolution_flag(prompt: str) -> str:
-    flag = _RESOLUTION_FLAG.search(prompt or "")
-    return (prompt[:flag.start()] + prompt[flag.end():]).strip() if flag else prompt
-
-
-def _log_request_fields(raw, endpoint: str, resolution: str | None, source: str) -> None:
-    """每次创建任务记一行：收到了哪些字段（只记字段名）、认出的分辨率——排查「要了 1080p 却是 720p」。"""
-    if not isinstance(raw, dict):
-        return
-    keys = sorted(str(k) for k in raw.keys())
-    nested = {k: sorted(str(x) for x in raw[k].keys()) for k in RESOLUTION_NESTS if isinstance(raw.get(k), dict)}
-    print(f"[api] {endpoint} 字段 {keys}" + (f" 嵌套 {nested}" if nested else "")
-          + f" · 分辨率 {resolution + '（' + source + '）' if resolution else '未指定'}", flush=True)
-
-
-def _log_image_fields(raw, endpoint: str) -> None:
-    """把疑似带图的请求原始结构打日志，便于定位画布工具实际传图字段。"""
-    if not isinstance(raw, dict):
-        return
-    try:
-        sample = json.dumps(raw, ensure_ascii=False)
-    except Exception:
-        return
-    markers = ('"image', "image_url", '"url"', '"content"', '"input', 'data:image', 'reference')
-    if not any(m in sample for m in markers):
-        return
-    keys = sorted(str(k) for k in raw.keys())
-    print(
-        f"[imgreq] {endpoint} top_keys={json.dumps(keys, ensure_ascii=False)} "
-        f"sample={sample[:700]}",
-        flush=True,
-    )
-
-
-def _map_ark_ratio(ratio) -> str | None:
-    """Ark 的 ratio 直接透传；adaptive/未知值回落 dola 默认。"""
-    if not ratio:
-        return None
-    value = str(ratio).strip().lower()
-    if value in ("adaptive", "auto", "default"):
-        return None
-    return value if value in {"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"} else None
 
 
 async def _wait_update_drain(task_id: str) -> None:
@@ -1095,7 +701,7 @@ async def _recover_loop(task_id: str) -> None:
                     print(f"[recover] {task_id} 查询失败（稍后再试）: {str(exc)[:160]}", flush=True)
             if res and res.get("local_path"):
                 public_url = f"{config.PUBLIC_BASE}/videos/{Path(res['local_path']).name}"
-                meta = await asyncio.to_thread(_video_metadata, res["local_path"],
+                meta = await asyncio.to_thread(metadata.video_metadata, res["local_path"],
                                                row.get("duration"), row.get("ratio"))
                 try:
                     pool.claim_recovered(account, row.get("model") or "", row.get("duration"), res)
@@ -1290,7 +896,7 @@ async def _recover_work_loop(task_id: str) -> None:
                     if res.get("work_quota_blocked"):
                         pool._mark_work_blocked(account, res.get("work_limit_until"), res.get("detail") or "")
                     elif res.get("doubao_quota_blocked"):
-                        from doubao_gen import quota_recover_at
+                        from dola_pool.generation.doubao_gen import quota_recover_at
                         pool._mark_daily_limit(account, res.get("detail") or "", until=quota_recover_at(res.get("detail") or ""))
                     elif res.get("doubao_plan_unavailable"):
                         pool._mark_abnormal(account, res.get("detail") or "")
@@ -1357,7 +963,7 @@ async def _resume_pure_conversation(row: dict) -> None:
                     print(f"[resume] {task_id} 查询失败（稍后再试）: {str(exc)[:160]}", flush=True)
             store.update(task_id, last_poll_at=time.time())   # 心跳：别让看门狗当成卡住
             if res and res.get("local_path"):
-                meta = await asyncio.to_thread(_video_metadata, res["local_path"], duration,
+                meta = await asyncio.to_thread(metadata.video_metadata, res["local_path"], duration,
                                                row.get("ratio"))
                 try:
                     pool.claim_recovered(account, row.get("model") or "", duration, res)
@@ -1806,130 +1412,11 @@ async def create_video(request: Request, authorization: str | None = Header(defa
                               resolution=resolution, size=size, execution_mode=req.execution_mode, video_count=req.video_count)
 
 
-def _data_url_from_upload(filename: str, data: bytes) -> str:
-    """画布上传的参考图折成 data: URL —— 下游 validate_reference_urls 本来就支持这种格式。"""
-    suffix = Path(filename or "").suffix.lower().lstrip(".")
-    mime = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png", "webp": "webp"}.get(suffix, "png")
-    return "data:image/%s;base64,%s" % (mime, base64.b64encode(data).decode())
-
-
-async def _raw_from_multipart(request: Request) -> dict[str, Any]:
-    """把 Sora/画布风格的 multipart 表单折成和 JSON 路径同构的 dict。
-
-    - model / prompt 直取；
-    - seconds（画布的时长字段，字符串）→ duration；
-    - size → 交给 _resolve_ratio 归一；
-    - image[] / image / input_image / first_frame / last_frame 文件 → data: URL 进 reference_images；
-    - video[] / audio[] 本项目暂不支持，记日志忽略。
-    """
-    form = await request.form()
-    raw: dict[str, Any] = {}
-    for key in ("model", "prompt", "execution_mode"):
-        value = form.get(key)
-        if isinstance(value, str) and value.strip():
-            raw[key] = value.strip()
-    for key in ("duration", "seconds", "duration_seconds", "video_count"):
-        value = form.get(key)
-        if isinstance(value, str) and value.strip():
-            try:
-                raw["duration"] = int(float(value))
-                break
-            except ValueError:
-                continue
-    for key in ("size", "ratio", "aspect_ratio", "response_format", "reference_source") + RESOLUTION_KEYS:
-        value = form.get(key)
-        if isinstance(value, str) and value.strip():
-            raw[key] = value.strip()
-    n = form.get("n")       # 生图 edits 的张数
-    if isinstance(n, str) and n.strip().isdigit():
-        raw["n"] = int(n.strip())
-    refs: list[str] = []
-    for key in ("image[]", "image", "input_image", "first_frame", "last_frame"):
-        for item in form.getlist(key):
-            if hasattr(item, "read"):
-                data = await item.read()
-                if data:
-                    refs.append(_data_url_from_upload(
-                        getattr(item, "filename", "") or "", data))
-            elif isinstance(item, str) and item.strip():
-                refs.append(item.strip())
-    ignored = [key for key in ("video[]", "audio[]") if form.getlist(key)]
-    if ignored:
-        print(f"[api] 画布 multipart 带了 {ignored}，本项目暂不支持参考视频/音频，已忽略", flush=True)
-    if refs:
-        raw["reference_images"] = refs
-    return raw
-
-
 @app.post("/v1/videos", response_model=TaskResponse, status_code=202)
 async def create_video_vinted_alias(request: Request,
                                     authorization: str | None = Header(default=None)):
     """Vinted/New API 兼容入口：与 OpenAI 路径同逻辑，但返回 202 Accepted。"""
     return await create_video(request, authorization)
-
-
-LONG_VIDEO_REJECT_MESSAGE = (
-    "dola 自 2026-10-12 起单条视频最长 15 秒，{d} 秒无法直接生成。请改用 5/10/15 秒；"
-    "如需 30 秒，请让管理员开启 DOLA_30S_MODE=pair（两段 15 秒拼接，消耗双倍额度）")
-
-
-def _reject_unsupported_long(duration, model: str = "", execution_mode="auto") -> None:
-    """DOLA_30S_MODE=reject（默认）：30 秒及以上受理时就拒，不派号、不占额度。
-
-    2.0 的 30 秒在开着工作模式时用两段 15 秒拼，不受这个设置影响。
-    """
-    try:
-        seconds = int(duration or 0)
-    except (TypeError, ValueError):
-        return
-    if work_reply.uses_work_pair(model, seconds, execution_mode):
-        return
-    if seconds > 15 and config.LONG_VIDEO_MODE == "reject":
-        raise HTTPException(422, LONG_VIDEO_REJECT_MESSAGE.format(d=seconds))
-
-
-def _reject_unaffordable(model: str, duration, execution_mode="auto") -> None:
-    """上游报价超过一个号一整天的额度：号池里没有任何号付得起，受理时直接拒（2.1.9）。
-
-    工作模式（2.0 的 15 秒、两段 15 秒拼的 30 秒）用每号 7 天 1 条的单独额度，不扣每日点数，
-    不按这里的报价拦（2.0 的 30 秒按报价是 8 点，曾被误拒）。
-    """
-    try:
-        seconds = int(duration or 0)
-    except (TypeError, ValueError):
-        seconds = 0
-    if (work_reply.uses_work_mode(model, seconds, execution_mode)
-            or work_reply.uses_work_pair(model, seconds, execution_mode)):
-        return
-    from browser_pool import duration_cost
-    cost = duration_cost(model, duration)
-    if cost > config.DAILY_LIMIT:
-        raise HTTPException(
-            422,
-            f"{model} 生成 {duration} 秒视频，dola 要扣 {cost} 个额度，超过每个号每日上限 "
-            f"{config.DAILY_LIMIT} 个，号池无法生成；请改用更短时长"
-            + ("或 seedance-2.0-fast" if "2.5" in model else ""))
-
-
-def _check_doubao_model(model, duration) -> str:
-    """豆包模型：只认 sites.DOUBAO_MODELS 里的精确名字，时长 4~15（2.5 到 30）任意整数。"""
-    spec = sites.doubao_spec(model)
-    try:
-        seconds = int(duration)
-    except (TypeError, ValueError):
-        raise HTTPException(422, f"时长无效：{duration!r}")
-    low, high = sites.DOUBAO_MIN_DURATION, spec[1]
-    if not (low <= seconds <= high):
-        raise HTTPException(422, f"{sites.canonical_doubao_model(model)} 支持 {low}~{high} 秒（收到 {seconds} 秒）")
-    return sites.canonical_doubao_model(model)
-
-
-def _check_prompt_encoding(prompt):
-    """拦截客户端编码损坏后的问号串，保留正常问句、中文和英文提示词。"""
-    text = str(prompt or "").strip()
-    damaged = text.count('?') + text.count('？') + text.count('\ufffd')
-    if damaged >= 6 and damaged > len(text) * .6 and sum(c.isalnum() for c in text) <= 8:
-        raise HTTPException(422, "提示词疑似编码损坏（大部分字符已变成问号）；请使用 UTF-8 JSON 文件或 UTF-8 字节提交，检查脚本读取文件和请求正文的编码")
 
 
 async def _submit_task(client, model, prompt, ratio, duration, reference_images,
@@ -2180,10 +1667,6 @@ async def _update_payload(force: bool = False) -> dict:
             "changelog": updater.changelog(APP_VERSION), **updater.status()}
 
 
-class UpdateRequest(BaseModel):
-    version: str
-
-
 @app.get("/api/admin/update")
 async def admin_update_status(x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
@@ -2363,36 +1846,6 @@ async def _run_upscale(task_id: str) -> None:
         UPSCALING.discard(task_id)
 
 
-class UpscaleSettingsPatch(BaseModel):
-    provider: str | None = None
-    target: str | None = None
-    fal_key: str | None = None
-    fal_preset: str | None = None
-    open_endpoint: str | None = None
-    open_token: str | None = None
-    delivery: str | None = None
-    auto: str | None = None
-    custom_name: str | None = None
-    custom_submit_url: str | None = None
-    custom_headers: str | None = None
-    custom_body: str | None = None
-    custom_target_map: str | None = None
-    custom_id_path: str | None = None
-    custom_poll_url: str | None = None
-    custom_status_path: str | None = None
-    custom_success: str | None = None
-    custom_failed: str | None = None
-    custom_result_path: str | None = None
-    custom_error_path: str | None = None
-    custom_code_path: str | None = None
-    custom_code_ok: str | None = None
-
-
-class UpscaleRequest(BaseModel):
-    provider: str | None = None   # 不传 = 用设置里的默认服务商
-    force: bool = False           # 已超分过时重做（会再次计费）
-
-
 @app.get("/api/admin/settings/upscale")
 async def admin_upscale_settings(x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
@@ -2549,21 +2002,6 @@ async def _stored_video_fallback(request: Request, exc: StarletteHTTPException):
     return await http_exception_handler(request, exc)
 
 
-class StoragePatch(BaseModel):
-    enabled: bool | None = None
-    provider: str | None = None
-    endpoint: str | None = Field(None, max_length=300)
-    region: str | None = Field(None, max_length=60)
-    bucket: str | None = Field(None, max_length=120)
-    access_key_id: str | None = Field(None, max_length=200)
-    secret_access_key: str | None = Field(None, max_length=300)
-    public_base: str | None = Field(None, max_length=300)
-    prefix: str | None = Field(None, max_length=120)
-    path_style: bool | None = None
-    delete_remote: bool | None = None
-    delete_local: bool | None = None
-
-
 @app.get("/api/admin/settings/storage")
 async def admin_storage_settings(x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
@@ -2607,11 +2045,6 @@ WORK_15S_KEY = "work_15s"
 WORK_15S_CONCURRENCY_KEY = "work_15s_concurrency"
 
 
-class Work15Patch(BaseModel):
-    enabled: bool
-    concurrency: int | None = Field(None, ge=1, le=work_reply.MAX_CONCURRENCY)
-
-
 @app.get("/api/admin/settings/work-15s")
 async def admin_work_15s_settings(x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
@@ -2630,15 +2063,6 @@ async def admin_work_15s_save(body: Work15Patch, x_admin_key: str | None = Heade
         store.set_setting(WORK_15S_CONCURRENCY_KEY, str(body.concurrency))
         config.WORK_15S_CONCURRENCY = body.concurrency
     return work_reply.settings_view()
-
-
-class ResponderPatch(BaseModel):
-    enabled: bool | None = None
-    base_url: str | None = None
-    api_key: str | None = None        # None / 不传 = 保持；空字符串 = 清除
-    model: str | None = None
-    priority: Literal["rules", "ai"] | None = None
-    plain_switch: bool | None = None
 
 
 def _load_responder() -> dict:
@@ -2766,7 +2190,6 @@ async def get_video(task_id: str, authorization: str | None = Header(default=Non
     )
 
 
-
 @app.get("/v1/videos/{task_id}/content")
 async def get_video_content(task_id: str, authorization: str | None = Header(default=None)):
     """new-api 任务插件兼容端点：把已完成的视频文件内容返回给客户端。"""
@@ -2793,21 +2216,6 @@ async def get_video_content(task_id: str, authorization: str | None = Header(def
             content_type = resp.headers.get("Content-Type", "video/mp4")
             data = await resp.read()
     return Response(content=data, media_type=content_type)
-
-
-
-class ImageGenRequest(BaseModel):
-    model: str = "doubao-seedream-5.0-flash"
-    prompt: str = Field(..., min_length=1)
-    n: int | None = Field(None, ge=1, le=4)
-    size: str | None = None
-    ratio: str | None = None
-    response_format: str = "url"           # url / b64_json
-    # 参考图（图生图 / 改图）：URL、data URL 都行；edits 的 multipart 文件也会转成这里
-    reference_images: list[str] = Field(default_factory=list)
-    image: Any = None
-    image_url: Any = None
-    images: Any = None
 
 
 def _image_response(result: dict, response_format: str) -> dict:
@@ -3091,163 +2499,6 @@ async def health():
 # ===== 管理面板 API =====
 
 
-class AdminLogin(BaseModel):
-    username: str
-    password: str
-
-
-class AdminUserCreate(BaseModel):
-    username: str
-    password: str
-    role: str = "admin"
-
-
-class AdminUserUpdate(BaseModel):
-    username: str | None = None
-    password: str | None = None
-    enabled: bool | None = None
-
-
-class ProxyCreate(BaseModel):
-    name: str
-    protocol: str = "http"
-    # 动态IP（mode="extract"）不填网关地址也行：出口由节点池里的节点决定
-    host: str = ""
-    port: int = Field(0, ge=0, le=65535)
-    username: str = ""
-    password: str = ""
-    remark: str = ""
-    # static = 一条记录一个固定出口；dynamic = 隧道/旋转网关，按 username 里的
-    # sticky session 决定出口 IP，每个号自动分配一个独立 session。
-    mode: str = "static"
-    session_template: str = ""
-    sticky_ttl: int = Field(0, ge=0)
-    rotate_on_risk: bool = True
-    rotate_min_interval: int = Field(0, ge=0)
-    # mode="extract" 时用：调这个链接拿一批可直接使用的 host:port:user:pass
-    extract_url: str = ""
-    extract_interval: int = Field(0, ge=0)
-    # mode="extract" 时也可以直接把节点粘进来（一行一个 host:port:user:pass），
-    # 与提取链接二选一即可，都填就先建代理再把粘进来的节点入池。
-    nodes_text: str = ""
-
-
-class ProxyUpdate(BaseModel):
-    name: str | None = None
-    protocol: str | None = None
-    host: str | None = None
-    port: int | None = Field(None, ge=0, le=65535)
-    username: str | None = None
-    password: str | None = None
-    remark: str | None = None
-    enabled: bool | None = None
-    mode: str | None = None
-    session_template: str | None = None
-    sticky_ttl: int | None = Field(None, ge=0)
-    rotate_on_risk: bool | None = None
-    rotate_min_interval: int | None = Field(None, ge=0)
-    extract_url: str | None = None
-    extract_interval: int | None = Field(None, ge=0)
-
-
-class ProxyNodesIn(BaseModel):
-    # 手工粘贴的节点：一行一个 host:port:user:pass（兼容 user:pass@host:port 等）
-    text: str = ""
-    # 有效期（秒）：None = 带 sessiontime-N 的按它算，其余默认不过期；0 = 全部不过期
-    ttl: int | None = None
-
-
-class AccountProxyBind(BaseModel):
-    proxy_id: str | None = None
-
-
-class StressRequest(BaseModel):
-    max_concurrency: int = Field(8, ge=1, le=12)
-    hold_seconds: float = Field(5.0, ge=3.0, le=15.0)
-
-
-class AccountPatch(BaseModel):
-    scheduling: bool | None = None
-    note: str | None = None
-    email: str | None = None
-
-
-class RecoverBody(BaseModel):
-    """人工恢复：kind=risk（风控组）| abnormal（异常组）；批量恢复时带 names。"""
-
-    kind: str = "risk"
-    names: list[str] = []
-
-
-class PreferBody(BaseModel):
-    preferred: bool = True
-
-
-class WeightBody(BaseModel):
-    weight: int = Field(1, ge=1, le=100)
-
-
-class BindProxiesBody(BaseModel):
-    proxies: list[str]
-    force: bool = False
-    mode: str = "sticky"
-
-
-class BatchAccountsBody(BaseModel):
-    """批量操作（勾选账号后一键处理）。"""
-    names: list[str] = Field(default_factory=list)
-
-
-class CookieExportBody(BaseModel):
-    names: list[str] = Field(min_length=1, max_length=500)
-
-
-class BatchProxyBody(BaseModel):
-    names: list[str] = Field(default_factory=list)
-    proxy_id: str | None = None
-
-
-class ImportTextBody(BaseModel):
-    text: str = ""
-    skip_verify: bool = False
-    # Cookie 头格式不带域名：dola（默认）/ doubao。JSON 格式自带域名，自动识别。
-    site: str = "dola"
-    proxy_ids: list[str] = Field(default_factory=list, max_length=500)
-
-
-class AccountAdd(BaseModel):
-    name: str
-    email: str = ""
-    password: str = ""
-    totp: str = ""
-    cookies: str = ""
-    cookie_skip_verify: bool = False
-    proxy_id: str | None = None
-    login_method: Literal["google", "apple"] = "google"
-
-
-class AppleLoginAnswer(BaseModel):
-    challenge_id: str = Field(..., min_length=1, max_length=64)
-    code: str = Field("", max_length=16)
-
-
-class KeyCreate(BaseModel):
-    name: str = ""
-    daily_limit: int = Field(0, ge=0, le=1_000_000)
-    concurrency_limit: int = Field(0, ge=0, le=1_000)
-    allowed_durations: list[int] = Field(default_factory=lambda: list(SUPPORTED_DURATIONS))
-    expires_at: float | None = Field(None, ge=0)
-
-
-class KeyPatch(BaseModel):
-    name: str | None = None
-    enabled: bool | None = None
-    daily_limit: int | None = Field(None, ge=0, le=1_000_000)
-    concurrency_limit: int | None = Field(None, ge=0, le=1_000)
-    allowed_durations: list[int] | None = None
-    expires_at: float | None = Field(None, ge=0)
-
-
 @app.post("/api/admin/login")
 async def admin_login(body: AdminLogin):
     user = user_verify(body.username.strip(), body.password)
@@ -3287,6 +2538,7 @@ async def admin_accounts(x_admin_key: str | None = Header(default=None)):
         acc["exit_probe_detail"] = sess.get("last_probe_detail", "")
     return {
         "v20_durations": list(config.V20_DURATIONS),
+        "login_platforms": LOGIN_REGISTRY.catalog(),
         "accounts": accounts,
         "engine": pool.engine_snapshot(),
         "next_reset_at": pool.next_quota_reset_at(),
@@ -3422,10 +2674,6 @@ async def admin_account_probe_hello(name: str,
         raise HTTPException(404, "account not found")
     probe = await pool.probe_hello_async(name, force=True)
     return {"ok": True, "probe": probe, "account": _account_row(name)}
-
-
-class RenameAccount(BaseModel):
-    new_name: str
 
 
 @app.post("/api/admin/accounts/{name}/rename")
@@ -4201,16 +3449,13 @@ async def admin_import_accounts(body: ImportTextBody,
                     errors.append(f"{name}: 邮箱已存在于 {','.join(dups)}")
                     continue
                 try:
-                    if selected_proxies:
-                        proxy_id = selected_proxies[assigned % len(selected_proxies)]
-                        assigned += 1
-                        await asyncio.to_thread(bind_selected_proxy, name, proxy_id)
+                    proxy_id = selected_proxies[assigned % len(selected_proxies)] if selected_proxies else None
+                    assigned += 1
                     ADD_SEM_HOLDER["what"] = f"批量登录（{name}）"
-                    await add_account_flow(name, cred.email, cred.password, cred.totp)
-                    pool.ensure_account(name)
-                    pool.set_email(name, cred.email)
-                    pool.set_source(name, "login")
-                    pool.set_login_status(name, True)
+                    service = _login_service()
+                    req, provider = service.prepare(AccountAdd(
+                        name=name, email=cred.email, password=cred.password, totp=cred.totp, proxy_id=proxy_id))
+                    await service.execute(req, provider, LoginControl(lambda **fields: None))
                     if cred.email:
                         cred_store.store(name, cred.email, cred.password, cred.totp)
                     created.append(name)
@@ -4227,7 +3472,7 @@ async def admin_import_accounts(body: ImportTextBody,
 @app.get("/api/admin/proxies")
 async def admin_proxies(x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
-    return {"proxies": list_proxies(), "default_proxy": config.PROXY or ""}
+    return {"proxies": list_proxies(), "default_proxy": config.PROXY or "", "kdl_supported": True}
 
 
 @app.post("/api/admin/proxies")
@@ -4246,6 +3491,7 @@ async def admin_proxy_create(body: ProxyCreate,
             extract_url=body.extract_url,
             extract_interval=body.extract_interval,
             nodes_text=body.nodes_text,
+            kdl=body.kdl,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -4256,7 +3502,7 @@ async def admin_proxy_create(body: ProxyCreate,
 async def admin_proxy_update(proxy_id: str, body: ProxyUpdate,
                              x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
-    fields = {k: v for k, v in body.model_dump().items() if v is not None}
+    fields = {k: getattr(body, k) for k in body.model_fields_set if getattr(body, k) is not None}
     try:
         updated = update_proxy(proxy_id, **fields)
     except ValueError as exc:
@@ -4285,10 +3531,6 @@ async def admin_proxy_delete(proxy_id: str,
     _admin_auth(x_admin_key)
     delete_proxy(proxy_id)
     return {"ok": True}
-
-
-class BatchIds(BaseModel):
-    ids: list[str] = []
 
 
 @app.post("/api/admin/proxies/delete-batch")
@@ -4326,15 +3568,10 @@ async def admin_proxy_nodes(proxy_id: str,
                             x_admin_key: str | None = Header(default=None)):
     """提取型代理的节点池概览。"""
     _admin_auth(x_admin_key)
-    nodes = proxy_store.list_nodes(proxy_id)
-    now = time.time()
-    return {
-        "nodes": nodes,
-        "total": len(nodes),
-        "alive": sum(1 for n in nodes
-                     if not n["dead"] and (not n["expires_at"] or n["expires_at"] > now)),
-        "dead": sum(1 for n in nodes if n["dead"]),
-    }
+    snapshot = await asyncio.to_thread(proxy_store.node_pool_info, proxy_id)
+    if snapshot is None:
+        raise HTTPException(404, "节点池不存在，请刷新代理列表")
+    return snapshot
 
 
 @app.post("/api/admin/proxies/{proxy_id}/nodes")
@@ -4455,10 +3692,6 @@ async def admin_user_update(username: str, body: AdminUserUpdate,
     return {"updated": updated}
 
 
-class BatchUsers(BaseModel):
-    usernames: list[str] = []
-
-
 @app.post("/api/admin/users/delete-batch")
 async def admin_user_delete_batch(body: BatchUsers, x_admin_key: str | None = Header(default=None)):
     """勾选多个管理员一起删：主管理员和当前登录的账号自动跳过。"""
@@ -4495,64 +3728,14 @@ async def admin_user_delete(username: str,
     return {"ok": True}
 
 
-def _add_job_stage(name: str, stage: str) -> None:
-    if name in JOBS:
-        JOBS[name] = {**JOBS[name], "stage": stage}
-
-
-async def _run_add_job(name: str, email: str, password: str, totp: str,
-                       cookies: str = "", cookie_skip_verify: bool = False,
-                       proxy_id: str | None = None, login_method: str = "google") -> None:
-    JOBS[name] = {"kind": "add", "status": "running", "email": email,
-                  "source": "cookie" if cookies else ("apple" if login_method == "apple" else "login"),
-                  "error": "", "started_at": time.time(), "stage": "排队中"}
-    try:
-        if ADD_ACCOUNT_SEM.locked():
-            _add_job_stage(name, "排队中：前面还有 " + (ADD_SEM_HOLDER["what"] or "其他加号任务"))
-        async with ADD_ACCOUNT_SEM:
-            ADD_SEM_HOLDER["what"] = f"{name} 加号"
-            if cookies:
-                _add_job_stage(name, "导入 Cookie" + ("" if cookie_skip_verify else " 并在线验证登录态"))
-                result = await import_cookie_account(
-                    name, json.loads(cookies),
-                    require_login=not cookie_skip_verify,
-                    **({"proxy_id": proxy_id} if proxy_id else {}),
-                )
-                pool.ensure_account(name)
-                pool.set_email(name, email)
-                pool.set_source(name, "cookie")
-                pool.set_login_status(name, bool(result.get("verified")))
-            else:
-                if proxy_id:
-                    await asyncio.to_thread(bind_selected_proxy, name, proxy_id)
-                if login_method == "apple":
-                    def update(**fields):
-                        JOBS[name] = {**JOBS[name], **fields}
-                    control = AppleLoginControl(update)
-                    APPLE_LOGINS[name] = control
-                    await apple_login_flow(name, email, password, control)
-                    password = ""
-                else:
-                    _add_job_stage(name, "Google 登录中（打开浏览器走 OAuth，通常 1~3 分钟）")
-                    await add_account_flow(name, email, password, totp)
-                pool.ensure_account(name)
-                pool.set_email(name, email)
-                pool.set_source(name, "apple" if login_method == "apple" else "login")
-                pool.set_login_status(name, True)
-        JOBS[name] = {**JOBS[name], "status": "success", "stage": "", "finished_at": time.time()}
-    except asyncio.CancelledError:
-        JOBS[name] = {**JOBS[name], "status": "failed", "stage": "", "error": "已取消 Apple 登录",
-                      "finished_at": time.time()}
-        raise
-    except Exception as e:
-        JOBS[name] = {**JOBS[name], "status": "failed", "stage": "", "error": redact_error(e)[:300],
-                      "finished_at": time.time()}
-    finally:
-        if control := APPLE_LOGINS.pop(name, None):
-            control.clear()
-        APPLE_ADD_TASKS.pop(name, None)
-        if ADD_SEM_HOLDER["what"] == f"{name} 加号":
-            ADD_SEM_HOLDER["what"] = ""
+def _login_service() -> LoginService:
+    actions = LoginActions(
+        google=add_account_flow, apple=apple_login_flow, qr=doubao_login_flow,
+        import_cookies=import_cookie_account, bind_proxy=bind_selected_proxy,
+        get_proxy=get_account_proxy, set_proxy=set_account_proxy,
+    )
+    return LoginService(LOGIN_REGISTRY, actions, pool=pool, jobs=JOBS, controls=LOGIN_CONTROLS,
+                        tasks=LOGIN_TASKS, semaphore=ADD_ACCOUNT_SEM, holder=ADD_SEM_HOLDER)
 
 
 async def _cred_try_refresh_once() -> None:
@@ -4622,17 +3805,13 @@ async def admin_account_add(body: AccountAdd, x_admin_key: str | None = Header(d
         raise HTTPException(409, "账号名已存在：" + body.name)
     if JOBS.get(body.name, {}).get("status") == "running":
         raise HTTPException(409, "add job running")
-    email = (body.email or "").strip()
-    cookies = (body.cookies or "").strip()
-    if body.login_method == "apple":
-        if cookies:
-            raise HTTPException(400, "Apple 登录不能同时导入 Cookie")
-        if not email or not body.password:
-            raise HTTPException(400, "请填写 Apple 账号和密码")
-        if not body.proxy_id and not get_account_proxy(body.name):
-            raise HTTPException(400, "Apple 登录需要选择一个已启用的账号代理")
-    if not email and not cookies:
-        raise HTTPException(400, "邮箱不能为空")
+    try:
+        req, provider = _login_service().prepare(body)
+    except json.JSONDecodeError:
+        raise HTTPException(422, "Cookie JSON 格式错误") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    email = req.email
     if email:
         dups = pool.find_accounts_by_email(email)
         if dups:
@@ -4642,25 +3821,9 @@ async def admin_account_add(body: AccountAdd, x_admin_key: str | None = Header(d
             if (job.get("kind") == "add" and job.get("status") == "running"
                     and (job.get("email") or "").strip().lower() == norm):
                 raise HTTPException(409, "该邮箱正在添加中（" + n + "），请勿重复提交")
-    if cookies:
-        try:
-            json.loads(cookies)
-        except Exception:
-            raise HTTPException(422, "cookie JSON 格式错误")
-    if email and body.login_method != "apple":
-        cred_store.store(body.name, email, body.password, body.totp)
-    JOBS[body.name] = {"kind": "add", "status": "running", "email": email,
-                       "source": "cookie" if cookies else ("apple" if body.login_method == "apple" else "login"),
-                       "error": "", "started_at": time.time(), "stage": "排队中"}
-    kwargs = {"login_method": "apple"} if body.login_method == "apple" else {}
-    task = asyncio.create_task(_run_add_job(
-        body.name, email, body.password, body.totp,
-        cookies=cookies, cookie_skip_verify=body.cookie_skip_verify,
-        proxy_id=body.proxy_id,
-        **kwargs,
-    ))
-    if body.login_method == "apple":
-        APPLE_ADD_TASKS[body.name] = task
+    if provider.save_credentials:
+        cred_store.store(req.name, req.email, req.password, req.totp)
+    _login_service().start(req, provider)
     return {"ok": True, "job": "running"}
 
 
@@ -4670,37 +3833,50 @@ async def admin_jobs(x_admin_key: str | None = Header(default=None)):
     return {"jobs": JOBS}
 
 
-@app.post("/api/admin/jobs/{name}/apple-answer")
-async def admin_apple_answer(name: str, body: AppleLoginAnswer,
-                             x_admin_key: str | None = Header(default=None)):
+@app.post("/api/admin/jobs/{name}/login-answer")
+async def admin_login_answer(name: str, body: LoginAnswer, x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
-    control = APPLE_LOGINS.get(name)
-    if not control or JOBS.get(name, {}).get("status") != "running":
-        raise HTTPException(409, "Apple 登录已结束，请刷新账号列表")
+    return _submit_login_answer(name, body)
+
+
+def _submit_login_answer(name, body):
     try:
-        control.submit(body.challenge_id, body.code)
+        _login_service().answer(name, body.challenge_id, body.code)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
     return Response(content='{"ok":true}', media_type="application/json",
                     headers={"Cache-Control": "no-store, private"})
 
 
+@app.post("/api/admin/jobs/{name}/login-cancel")
+async def admin_login_cancel(name: str, x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    return await _cancel_login(name)
+
+
+async def _cancel_login(name):
+    try:
+        await _login_service().cancel(name)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"ok": True}
+
+
+# 兼容旧面板，Apple 专用路径不能操作其他平台的任务。
+@app.post("/api/admin/jobs/{name}/apple-answer")
+async def admin_apple_answer(name: str, body: LoginAnswer, x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    if JOBS.get(name, {}).get("source") != "apple":
+        raise HTTPException(409, "Apple 登录已结束，请刷新账号列表")
+    return _submit_login_answer(name, body)
+
+
 @app.post("/api/admin/jobs/{name}/apple-cancel")
 async def admin_apple_cancel(name: str, x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
-    task = APPLE_ADD_TASKS.get(name)
-    if not task or task.done():
+    if JOBS.get(name, {}).get("source") != "apple":
         raise HTTPException(409, "Apple 登录已结束，请刷新账号列表")
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
-    # 排队中的协程可能尚未开始执行，补齐取消状态。
-    JOBS[name] = {**JOBS[name], "status": "failed", "stage": "", "challenge": None,
-                  "error": "已取消 Apple 登录", "finished_at": time.time()}
-    APPLE_ADD_TASKS.pop(name, None)
-    return {"ok": True}
+    return await _cancel_login(name)
 
 
 def _failed_add_job(name: str) -> dict:
@@ -4717,12 +3893,15 @@ async def admin_add_job_retry(name: str, x_admin_key: str | None = Header(defaul
     """加号失败后用当初保存的邮箱 / 密码重新登录一次（代理绑定沿用）。Cookie 导入的不保存 Cookie，不能重试。"""
     _admin_auth(x_admin_key)
     job = _failed_add_job(name)
-    cred = cred_store.load(name) if job.get("source") == "login" else None
+    cred = cred_store.load(name) if job.get("retryable", job.get("source") == "login") else None
     if not cred or not cred.get("email"):
         raise HTTPException(409, "没有保存这个号的登录凭据（Cookie 导入的号请删除后重新导入）")
-    JOBS[name] = {"kind": "add", "status": "running", "email": cred["email"], "source": "login",
-                  "error": "", "started_at": time.time(), "stage": "排队中（重试）"}
-    asyncio.create_task(_run_add_job(name, cred["email"], cred.get("password") or "", cred.get("totp") or ""))
+    try:
+        req, provider = _login_service().prepare(AccountAdd(
+            name=name, site=job.get("site"), login_method=job.get("method"), **cred))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    _login_service().start(req, provider)
     return {"ok": True, "job": "running"}
 
 
@@ -4740,10 +3919,6 @@ async def admin_add_job_delete(name: str, x_admin_key: str | None = Header(defau
     cred_store.delete(name)
     JOBS.pop(name, None)
     return {"ok": True}
-
-
-class ConcurrencySettings(BaseModel):
-    max_concurrency: int = Field(..., ge=0, le=1000, strict=True)
 
 
 def _concurrency_settings():
@@ -4770,10 +3945,6 @@ async def admin_set_concurrency(body: ConcurrencySettings,
     store.set_global_concurrency(body.max_concurrency)
     pool.set_max_concurrency(body.max_concurrency)
     return _concurrency_settings()
-
-
-class RuntimeSettingsPatch(BaseModel):
-    values: dict[str, bool | int | float | None]
 
 
 @app.get("/api/admin/settings/runtime")

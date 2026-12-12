@@ -9,7 +9,7 @@ import time
 import pytest
 
 import config
-import proxy_store
+from dola_pool.network import proxy_store
 
 
 IPWEB_LINES = (

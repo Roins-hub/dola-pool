@@ -11,7 +11,7 @@ from pathlib import Path
 
 from patchright.async_api import async_playwright
 
-from browser import LAUNCH_ARGS, proxy_kwargs_for
+from dola_pool.automation.browser import LAUNCH_ARGS, proxy_kwargs_for
 
 
 async def main():

@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import dola_responder as r
-from generation_errors import AIAccountUnavailableError, UpstreamReplyError
+from dola_pool.dialogue import dola_responder as r
+from dola_pool.dialogue.generation_errors import AIAccountUnavailableError, UpstreamReplyError
 from test_dola_responder import FakeResp, FakeSession
 from test_doubao import FREE_ACCEPTED, _FakeDP, _gen, _pool, _run, _stubs
 
@@ -128,7 +128,7 @@ def test_doubao_unknown_quota_can_request_a_switch_without_confirmation(monkeypa
 
 def test_doubao_generic_inability_is_not_misclassified_as_quota(monkeypatch, tmp_path):
     text = '目前无法生成这个视频，请提供具体场景。'
-    import doubao_gen
+    from dola_pool.generation import doubao_gen
     assert not doubao_gen.looks_like_quota_exhausted(text)
     stub_ai(monkeypatch, decision('stop', 'missing_input', text))
     dp = _FakeDP([(0, text, [])])
@@ -241,7 +241,7 @@ def test_work_pair_shares_and_saves_ai_switch_limit_across_segments(tmp_path, mo
     from test_work_mode import _agent, _work_pool
     from pathlib import Path
     import config
-    import work_pair
+    from dola_pool.automation import work_pair
     browser_pool, pool = _work_pool(tmp_path, monkeypatch, ['acc1', 'acc2', 'acc3', 'acc4', 'acc5'])
     monkeypatch.setattr(config, 'DOWNLOAD_DIR', str(tmp_path))
     monkeypatch.setattr(browser_pool, 'ensure_web_playable', lambda path: path)
@@ -299,7 +299,7 @@ def test_work_dola_generating_with_paused_ui_does_not_ask_ai(monkeypatch):
 
 
 def pure_handler(monkeypatch, text=QUESTION):
-    import pure_api_gen as pure
+    from dola_pool.generation import pure_api_gen as pure
     from test_work_session import bot
     responder = r.DialogueResponder(prompt='原始分镜', ratio='16:9', duration=15, model='Seedance 2.0 Fast')
     sent = []

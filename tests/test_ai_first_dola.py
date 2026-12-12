@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 
-import dola_responder as r
+from dola_pool.dialogue import dola_responder as r
 from test_ai_dialogue import decision, pure_handler, stub_ai
 from test_doubao import _run
 from test_work_session import Page, bot, session, video, wait
@@ -130,7 +130,7 @@ def test_browser_ai_first_skips_a_started_job(monkeypatch):
 # ---- Dola 纯接口对话 ----
 
 def test_pure_rules_priority_ends_on_credit_without_ai(monkeypatch):
-    from generation_errors import CreditError
+    from dola_pool.dialogue.generation_errors import CreditError
     calls = stub_ai(monkeypatch, decision())
     callback, poll, sent = pure_handler(monkeypatch, CREDIT)
     with pytest.raises(CreditError):
@@ -148,7 +148,7 @@ def test_pure_ai_first_asks_ai_before_the_credit_rule(monkeypatch):
 
 @pytest.mark.parametrize('action', ['switch_account', 'wait'])
 def test_pure_ai_first_keeps_the_program_credit_error(monkeypatch, action):
-    from generation_errors import CreditError
+    from dola_pool.dialogue.generation_errors import CreditError
     ai_first(monkeypatch)
     stub_ai(monkeypatch, decision(action, 'quota', CREDIT, reply=''))
     callback, poll, sent = pure_handler(monkeypatch, CREDIT)

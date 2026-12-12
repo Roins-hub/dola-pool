@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-import upstream_error as diagnostics
+from dola_pool.dialogue import upstream_error as diagnostics
 
 
 RAW = {"ai_creation_res_code": "710082023", "ai_creation_tool_list": json.dumps([
@@ -24,7 +24,7 @@ def message(text="视频生成失败，生成额度未扣除。", ext=None):
 
 
 def test_actual_message_fields_are_retained_and_allowlisted():
-    from doubao_gen import _messages
+    from dola_pool.generation.doubao_gen import _messages
     row = _messages({"messages": [message()]})[0]
     error = diagnostics.attach(RuntimeError(row["text"]), row["upstream_error"])
     fields = diagnostics.failure_fields(error)
@@ -61,7 +61,7 @@ def test_non_failure_codes_do_not_become_failure_code(status, code):
 
 
 def test_legacy_sqlite_migration_and_reopen(tmp_path):
-    from store import TaskStore
+    from dola_pool.tasks.store import TaskStore
     path = tmp_path / "legacy.db"
     db = sqlite3.connect(path)
     db.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, model TEXT, prompt TEXT, ratio TEXT, duration INTEGER, status TEXT, video_url TEXT, error TEXT, created_at REAL, updated_at REAL)")
@@ -83,7 +83,7 @@ def test_legacy_sqlite_migration_and_reopen(tmp_path):
 
 def test_generation_exception_keeps_diagnostics(monkeypatch, tmp_path):
     from test_doubao import _FakeDP, _gen, FREE_ACCEPTED
-    from generation_errors import UpstreamReplyError
+    from dola_pool.dialogue.generation_errors import UpstreamReplyError
     ext = {**RAW, "agent_name": "Agent-Creation", "has_video_gen": "1"}
     dp = _FakeDP([(0, FREE_ACCEPTED, []), (0, "视频生成失败", [], ext)])
     with pytest.raises(UpstreamReplyError) as failure:
@@ -95,7 +95,7 @@ def test_generation_exception_keeps_diagnostics(monkeypatch, tmp_path):
 def test_work_failure_keeps_code_without_changing_exception(monkeypatch):
     from test_work_session import load_agent
     _WorkSession = load_agent(monkeypatch)._WorkSession
-    from doubao_gen import DoubaoQuotaError
+    from dola_pool.generation.doubao_gen import DoubaoQuotaError
     session = object.__new__(_WorkSession)
     session.site = "doubao"
     error = session.creation_failure([message()])
@@ -109,8 +109,8 @@ async def idle_account(*args):
 
 
 def fake_pool():
-    from browser_pool import BrowserPool
-    from generation_errors import UpstreamReplyError
+    from dola_pool.scheduling.browser_pool import BrowserPool
+    from dola_pool.dialogue.generation_errors import UpstreamReplyError
     class TestPool(BrowserPool):
         @property
         def accounts(self):
@@ -131,7 +131,7 @@ def fake_pool():
 
 def test_pool_admin_db_and_public_api_roundtrip(monkeypatch, tmp_path):
     import server
-    from store import TaskStore
+    from dola_pool.tasks.store import TaskStore
     from fastapi.testclient import TestClient
     store = TaskStore(str(tmp_path / "tasks.db"))
     monkeypatch.setattr(server, "store", store)
@@ -169,7 +169,7 @@ def test_non_video_tool_failure_is_not_reported_as_video_failure():
 
 
 def test_existing_typed_failure_preserves_retry_policy():
-    from generation_errors import UpstreamGenerationFailed
+    from dola_pool.dialogue.generation_errors import UpstreamGenerationFailed
     error = UpstreamGenerationFailed("上游生成失败", "failed", code="710082023",
                                     conversation_id="synthetic", retryable=False, not_charged=True)
     assert diagnostics.failure_fields(error)["failure_code"] == "710082023"
@@ -177,7 +177,7 @@ def test_existing_typed_failure_preserves_retry_policy():
 
 
 def test_typed_failure_does_not_invent_an_upstream_record():
-    from generation_errors import UpstreamGenerationFailed
+    from dola_pool.dialogue.generation_errors import UpstreamGenerationFailed
     error = UpstreamGenerationFailed("上游生成失败", "failed", code="710082023",
                                     conversation_id="synthetic", retryable=False, not_charged=True)
     assert diagnostics.failure_fields(error) == {"failure_code": "710082023", "upstream_error": None}

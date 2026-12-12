@@ -6,7 +6,7 @@ import time
 import pytest
 
 import config
-import updater
+from dola_pool.core import updater
 from test_task_deadline import _run
 
 
@@ -137,7 +137,7 @@ def test_finished_agent_status_is_reported_after_the_request_is_gone(upd):
 
 def test_new_tasks_wait_while_draining(upd, tmp_path, monkeypatch):
     import server
-    from store import TaskStore
+    from dola_pool.tasks.store import TaskStore
     monkeypatch.setattr(server, "store", TaskStore(str(tmp_path / "tasks.db")))
     server.store.create("video_q1", "seedance-2.0-fast", "p", "16:9", 5)
     install_agent(upd)
@@ -165,7 +165,7 @@ def test_only_owner_can_start_an_update(monkeypatch):
 
 def test_update_loop_busy_counts_running_tasks_and_jobs(tmp_path, monkeypatch):
     import server
-    from store import TaskStore
+    from dola_pool.tasks.store import TaskStore
     monkeypatch.setattr(server, "store", TaskStore(str(tmp_path / "tasks.db")))
     server.store.create("video_r1", "seedance-2.0-fast", "p", "16:9", 5)
     server.store.update("video_r1", status="processing")

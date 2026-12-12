@@ -5,7 +5,7 @@ import pytest
 
 from test_task_deadline import _run
 from test_work_session import Page, SkillPage, Target, bot, load_agent, send_session, session, video, wait, PROMPT
-from work_reply import waits_for_confirmation
+from dola_pool.dialogue.work_reply import waits_for_confirmation
 
 LISTING = {"code": 0, "data": {"featured": [{"name": "dola-creative-video", "display_name": "クリエイティブ動画",
                                              "external_skill_id": "302885379089", "type": 2}]}}

@@ -286,19 +286,25 @@ See [`ISOLATION.md`](ISOLATION.md) (Chinese) for the full steps.
 
 | Path | Purpose |
 |---|---|
-| `server.py` | FastAPI service: public API, Ark-compatible API, admin API, task execution |
-| `browser_pool.py` | Pool scheduling: account choice, retries, time limits, quota and cooldowns |
-| `pool.py` / `store.py` / `user_store.py` | Account pool, task storage (SQLite), admins |
-| `proxy_store.py` | Static / dynamic proxies and rotation |
-| `pure_api_gen.py` / `protocol/` | Pure HTTP generation (dola; the Doubao site config is in `protocol/doubao_site.py`) |
-| `doubao_gen.py` / `image_gen.py` | Doubao video and image generation |
-| `browser.py` / `video_worker_ui.py` | Browser automation path |
-| `upstream_reply.py` / `dola_responder.py` | Automatic replies to dola's questions and the AI responder |
-| `upscale.py` | Video upscaling |
-| `web/` | Admin panel |
-| `deploy/` | Install and one-click update scripts |
-| `Dockerfile` / `docker-compose.yml` / `docker/` | Docker image and compose files |
-| `tests/` | pytest suite: `pip install pytest && pytest -q tests` |
+| [server.py](server.py) | FastAPI application, routes and task orchestration |
+| [dola_pool/api/](dola_pool/api/) | Request and response schemas, parsing and validation |
+| [dola_pool/tasks/](dola_pool/tasks/) | SQLite task store and result assembly |
+| [dola_pool/scheduling/](dola_pool/scheduling/) | Account selection, concurrency, groups and quotas |
+| [dola_pool/generation/](dola_pool/generation/) | Model routing and HTTP generation |
+| [dola_pool/automation/](dola_pool/automation/) | Browser sessions and Work mode |
+| [dola_pool/dialogue/](dola_pool/dialogue/) | Follow-up replies and error handling |
+| [dola_pool/identity/](dola_pool/identity/) | Account import, login and admin sessions |
+| [dola_pool/network/](dola_pool/network/) | Proxy and connection management |
+| [dola_pool/media/](dola_pool/media/) | Reference images, metadata, upscaling and object storage |
+| [dola_pool/core/](dola_pool/core/) | Runtime settings, service state and updates |
+| [protocol/](protocol/) | Site protocols and Node.js helpers |
+| [web/](web/) | Admin panel and API documentation |
+| [scripts/](scripts/) | Standalone diagnostic tools |
+| [deploy/](deploy/) | Installation and updates |
+| [docker/](docker/) | Container entrypoint and updater |
+| [tests/](tests/) | Run `python -m pytest -q tests` |
+
+[Architecture and call paths (Chinese)](ARCHITECTURE.md)
 
 </details>
 

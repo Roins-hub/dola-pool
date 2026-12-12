@@ -18,7 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import config
-import service_state
+from dola_pool.core import service_state
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +61,7 @@ class BrowserPool:
 
 def _server(tmp_path, monkeypatch, pool):
     import server as server_mod
-    import store as store_mod
+    from dola_pool.tasks import store as store_mod
     monkeypatch.setattr(config, "DOWNLOAD_DIR", str(tmp_path / "dl"))
     (tmp_path / "dl").mkdir(exist_ok=True)
     monkeypatch.setattr(server_mod, "pool", pool)

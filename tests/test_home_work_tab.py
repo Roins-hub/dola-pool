@@ -2,11 +2,11 @@
 acc136's home page opened on the ワーク tab, which has no 動画を作成 entry, and on acc139
 the composer's 動画を作成 chip rendered 10-30 s late, after the 8 s click wait."""
 import pytest
-from generation_errors import PreSubmissionParametersError
+from dola_pool.dialogue.generation_errors import PreSubmissionParametersError
 import asyncio
 
-import browser_video_params
-import video_worker_ui as ui
+from dola_pool.automation import browser_video_params
+from dola_pool.automation import video_worker_ui as ui
 
 WORK_ACTIVE = 'button[data-active="true"]'
 

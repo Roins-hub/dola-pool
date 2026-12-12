@@ -11,10 +11,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import config
+from dola_pool.scheduling import quota
+
 
 @pytest.fixture(autouse=True)
 def _stubs():
-    v = types.ModuleType("video_worker_ui")
+    v = types.ModuleType("dola_pool.automation.video_worker_ui")
     for exc in ("AccountLimitedError", "CreditInsufficientError", "LoginExpiredError", "RiskControlError", "SendFailedError"):
         setattr(v, exc, type(exc, (Exception,), {}))
 
@@ -26,14 +29,13 @@ def _stubs():
 
     v.generate_video = _gen
     v.resume_video = _resume
-    sys.modules["video_worker_ui"] = v
+    sys.modules["dola_pool.automation.video_worker_ui"] = v
 
     yield
 
 
 def _pool(tmp_path):
-    import browser_pool
-    import config
+    from dola_pool.scheduling import browser_pool
 
     config.POOL_DB_PATH = str(tmp_path / "pool_usage.db")
     accounts_dir = tmp_path / "accounts"
@@ -41,9 +43,8 @@ def _pool(tmp_path):
     return browser_pool, browser_pool.BrowserPool(accounts_dir=str(accounts_dir))
 
 
-def test_quota_day_rolls_at_reset_hour(tmp_path):
-    browser_pool, _ = _pool(tmp_path)
-    hour = browser_pool.config.LIMIT_RESET_HOUR
+def test_quota_day_rolls_at_reset_hour():
+    hour = config.LIMIT_RESET_HOUR
     tz = timezone(timedelta(hours=9))
 
     anchor = datetime(2026, 9, 14, hour, 0, 0, tzinfo=tz)
@@ -51,16 +52,15 @@ def test_quota_day_rolls_at_reset_hour(tmp_path):
     after = anchor + timedelta(minutes=1)
 
     # 重置点之前仍算上一个额度日，之后进入新额度日，且锚点小时 == LIMIT_RESET_HOUR。
-    assert browser_pool.quota_day_anchor(before) == anchor - timedelta(days=1)
-    assert browser_pool.quota_day_anchor(after) == anchor
+    assert quota.quota_day_anchor(before) == anchor - timedelta(days=1)
+    assert quota.quota_day_anchor(after) == anchor
 
 
-def test_next_quota_reset_points_at_reset_hour(tmp_path):
-    browser_pool, _ = _pool(tmp_path)
-    hour = browser_pool.config.LIMIT_RESET_HOUR
+def test_next_quota_reset_points_at_reset_hour():
+    hour = config.LIMIT_RESET_HOUR
 
-    nxt = browser_pool.next_quota_reset_at()
-    local = datetime.fromtimestamp(nxt, browser_pool._reset_tz())
+    nxt = quota.next_quota_reset_at()
+    local = datetime.fromtimestamp(nxt, quota._reset_tz())
 
     assert (local.hour, local.minute) == (hour, 0)
     assert nxt > time.time()

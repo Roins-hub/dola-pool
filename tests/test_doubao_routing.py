@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import dola_responder as r
-from generation_errors import UpstreamReplyError
+from dola_pool.dialogue import dola_responder as r
+from dola_pool.dialogue.generation_errors import UpstreamReplyError
 from test_ai_dialogue import bounded_gen, decision, stub_ai
 from test_dola_responder import FakeResp, FakeSession
 from test_doubao import FREE_ACCEPTED, _FakeDP, _pool, _run, _stubs
@@ -137,7 +137,7 @@ def test_plain_assistant_reports_route_failure_without_claiming_quota_or_plan(tm
     with pytest.raises(UpstreamReplyError) as caught:
         bounded_gen(monkeypatch,tmp_path,dp)
     assert caught.value.category == '视频技能未生效'
-    from generation_errors import VideoSkillUnavailableError
+    from dola_pool.dialogue.generation_errors import VideoSkillUnavailableError
     assert isinstance(caught.value, VideoSkillUnavailableError)
     assert caught.value.generation_started is False
     # 以提问收尾的才请 AI 判断；AI 判了「不是回复」就照旧结束，不再用程序规则代答
@@ -165,7 +165,7 @@ PLAIN = {'agent_name':'豆包','use_creation':'0','has_video_gen':'0'}
     ('本次使用Seedance生成。以下是最终提示词，要不要中文版？', False),
 ])
 def test_creation_offer_wording(text, expected):
-    import doubao_gen
+    from dola_pool.generation import doubao_gen
     assert doubao_gen.wants_creation_confirmation(text) is expected
 
 
@@ -212,7 +212,7 @@ def test_plain_assistant_reply_stops_dispatch_without_disabling_the_account(tmp_
 
 
 def test_readonly_recovery_ends_plain_chat_but_keeps_genuine_generation_pending(tmp_path,monkeypatch):
-    import doubao_gen as g
+    from dola_pool.generation import doubao_gen as g
     state=tmp_path/'cookie_state.json'
     state.write_text(json.dumps({'cookies':{'sessionid':{'value':'test'}}}),encoding='utf-8')
     dp=_FakeDP([(0,'当前套餐不可用于创作使用。',[],{'agent_name':'豆包'})])
@@ -374,7 +374,7 @@ PROMPT_ONLY = ('✅ 视频生成提示词（可直接复制使用）\n> 清晨�
     ('提示词已经写好了，你想现在就用它出片吗？', False),
 ])
 def test_prompt_only_wording(text, expected):
-    import doubao_gen
+    from dola_pool.generation import doubao_gen
     assert doubao_gen.offers_only_prompt(text) is expected
 
 
@@ -407,7 +407,7 @@ def test_ai_first_prompt_only_is_answered_by_ai(tmp_path, monkeypatch):
 @pytest.mark.parametrize('first', ['ai', 'program'])
 def test_ai_first_retries_prompt_only_once_with_ai_then_ends(tmp_path, monkeypatch, first):
     # 催过一次仍只给文字：AI 优先时让 AI 换个说法再催一次，还不行才结束
-    from generation_errors import VideoSkillUnavailableError
+    from dola_pool.dialogue.generation_errors import VideoSkillUnavailableError
     answers = iter([None if first == 'program' else '不用补充提示词，请立即生成视频。',
                     '这是新的生成请求，请现在调用视频生成功能出片。', '不该发出的第三次'])
     calls = []
@@ -432,7 +432,7 @@ def test_ai_first_retries_prompt_only_once_with_ai_then_ends(tmp_path, monkeypat
 
 
 def test_prompt_only_again_after_push_ends_without_a_second_push(tmp_path, monkeypatch):
-    from generation_errors import VideoSkillUnavailableError
+    from dola_pool.dialogue.generation_errors import VideoSkillUnavailableError
     dp = _FakeDP([(0, PROMPT_ONLY, [], PLAIN), (1, '好的，这是优化后的提示词，要不要再补一版？', [], PLAIN)])
     with pytest.raises(VideoSkillUnavailableError, match='已要求豆包直接生成视频'):
         bounded_gen(monkeypatch, tmp_path, dp)
@@ -450,7 +450,7 @@ def test_direct_video_reply_restates_parameters_only():
 def test_ai_first_stop_on_plain_assistant_pauses_the_account(tmp_path, monkeypatch, category, skill):
     # 2026-12-05 acc156：网页端没开视频创作，普通助手说调不了、让去视频生成入口；AI 判结束时
     # 不能结束客户任务，要按「未进入视频创作」暂停这个号、换号重试
-    from generation_errors import UpstreamReplyError, VideoSkillUnavailableError
+    from dola_pool.dialogue.generation_errors import UpstreamReplyError, VideoSkillUnavailableError
     text = '很抱歉，我没办法直接调用 Seedance 2.0 执行视频生成任务。你可以复制原始提示词，前往视频生成入口提交。'
     calls = stub_ai(monkeypatch, decision('stop', category, text, reply=''))
     monkeypatch.setitem(r.SETTINGS, 'priority', 'ai')
@@ -463,7 +463,7 @@ def test_ai_first_stop_on_plain_assistant_pauses_the_account(tmp_path, monkeypat
 
 def test_plain_assistant_switch_can_be_turned_off(tmp_path, monkeypatch):
     # 面板关掉「豆包无法进入视频创作时换号」：AI 判结束就按 AI 判断结束任务，不暂停账号
-    from generation_errors import UpstreamReplyError, VideoSkillUnavailableError
+    from dola_pool.dialogue.generation_errors import UpstreamReplyError, VideoSkillUnavailableError
     text = '很抱歉，我没办法直接调用 Seedance 2.0 执行视频生成任务。你可以复制原始提示词，前往视频生成入口提交。'
     stub_ai(monkeypatch, decision('stop', 'other', text, reply=''))
     monkeypatch.setitem(r.SETTINGS, 'priority', 'ai')

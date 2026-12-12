@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from concurrency import AdjustableConcurrency
-from store import TaskStore
+from dola_pool.scheduling.concurrency import AdjustableConcurrency
+from dola_pool.tasks.store import TaskStore
 
 
 def run(coro):
