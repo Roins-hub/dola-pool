@@ -57,11 +57,34 @@ def use_headless() -> bool:
     return True
 
 
-def _login_dialog(page):
-    dialogs = page.locator('[role="dialog"]:visible')
-    return page.locator('[data-testid="login_content"]:visible').or_(
-        dialogs.filter(has_text=re.compile("手机号登录|扫码登录|飞书一键登录"))
+def _is_closed_error(exc: Exception) -> bool:
+    return "Target page, context or browser has been closed" in str(exc)
+
+
+async def _safe_visible(locator) -> bool:
+    try:
+        return bool(await locator.is_visible())
+    except Exception as exc:
+        if _is_closed_error(exc):
+            raise
+        return False
+
+
+async def _find_login_dialog(page):
+    """避免 Patchright 中 .or_(filter(...)) 在页面加载期触发 expected boolean 异常。"""
+    primary = page.locator('[data-testid="login_content"]:visible').first
+    if await _safe_visible(primary):
+        return primary
+    fallback = page.locator('[role="dialog"]:visible').filter(
+        has_text=re.compile("手机号登录|扫码登录|飞书一键登录")
     ).first
+    if await _safe_visible(fallback):
+        return fallback
+    return None
+
+
+def _login_dialog(page):
+    return page.locator('[data-testid="login_content"]:visible').first
 
 
 class DoubaoLoginError(RuntimeError):
@@ -116,30 +139,39 @@ async def _try_login_dialog(page, *, click_login: bool):
 
     dialogs = page.locator('[role="dialog"]:visible')
     promo = dialogs.filter(has_text=re.compile("立即下载|下载电脑版")).first
-    login = _login_dialog(page)
     try:
-        if await promo.is_visible():
+        if await _safe_visible(promo):
             close = promo.get_by_role("button", name=re.compile("^(关闭|close)$", re.I)).first
-            if await close.is_visible():
+            if await _safe_visible(close):
                 await close.click(timeout=1500)
-        if not await login.is_visible():
+        login = await _find_login_dialog(page)
+        if login is None:
             if not click_login:
                 return False
             button = page.locator('[data-testid="to_login_button"]:visible').first
-            if not await button.is_visible():
+            if not await _safe_visible(button):
                 button = page.get_by_role("button", name=re.compile(r"^登录(?:\s*[/／]\s*注册)?$")).first
-            if not await button.is_visible():
+            if not await _safe_visible(button):
                 return False
             await button.click(timeout=3000)
             # 按钮可能先于页面事件绑定出现。点击后要确认弹窗确实可见（慢代理需留足渲染时间）。
-            await login.wait_for(state="visible", timeout=8000)
+            await page.locator('[data-testid="login_content"]:visible').first.wait_for(
+                state="visible", timeout=8000
+            )
+            login = await _find_login_dialog(page)
+            if login is None:
+                return False
     except BrowserTimeout:
+        return False
+    except Exception as exc:
+        if _is_closed_error(exc):
+            raise
         return False
 
     # 窄窗口默认只显示手机号登录，扫码入口在弹窗右上角。
     switch = login.locator('[data-testid="qrcode_switcher"]:visible').first
     qr = login.locator('[data-testid="qrcode_image"]:visible').first
-    if await switch.is_visible() and not await qr.is_visible():
+    if await _safe_visible(switch) and not await _safe_visible(qr):
         try:
             # 入口是右上角的三角折页，矩形中心落在下层表单上。
             box = await switch.bounding_box(timeout=1500)
@@ -149,24 +181,24 @@ async def _try_login_dialog(page, *, click_login: bool):
                 await qr.wait_for(state="visible", timeout=4000)
         except BrowserTimeout:
             pass  # 登录选择框已显示，保留用户手动切换的机会。
-    return await login.is_visible() and not await promo.is_visible()
+        except Exception as exc:
+            if _is_closed_error(exc):
+                raise
+    return await _safe_visible(login) and not await _safe_visible(promo)
 
 
 async def _capture_qr_image(page) -> bytes | None:
     """回退抓取：仅读取 [data-testid="qrcode_image"] 内原始图片 src 或精确截图，绝不误截侧边栏。"""
-    login = _login_dialog(page)
-    try:
-        if not await login.is_visible():
-            return None
-    except Exception:
+    login = await _find_login_dialog(page)
+    if login is None:
         return None
     target = login.locator('[data-testid="qrcode_image"]:visible').first
     try:
-        if not await target.is_visible():
+        if not await _safe_visible(target):
             return None
         # 优先直接读取内部 <img src="data:image/png;base64,...">，避免动画/遮罩导致截图模糊。
         img = target.locator('img[src^="data:image/"]:visible').first
-        if await img.is_visible():
+        if await _safe_visible(img):
             src = await img.get_attribute("src", timeout=1000)
             normalized = _normalize_qr_data_url(src or "")
             if normalized:
@@ -184,26 +216,25 @@ async def _capture_qr_image(page) -> bytes | None:
 
 async def _refresh_qr(page, *, force: bool = False) -> str:
     """刷新过期二维码或响应手动刷新请求。返回 '' / 'clicked' / 'reloaded'。"""
-    login = _login_dialog(page)
-    expired = login.get_by_text(_EXPIRED_RE).first
-    if not force:
-        try:
-            if not await expired.is_visible():
-                return ""
-        except Exception:
+    login = await _find_login_dialog(page)
+    if login is not None:
+        expired = login.get_by_text(_EXPIRED_RE).first
+        if not force and not await _safe_visible(expired):
             return ""
-    triggers = (
-        login.locator('[data-testid*="refresh"]:visible, [data-testid*="reload"]:visible').first,
-        login.get_by_role("button", name=_REFRESH_BTN_RE).first,
-        expired,
-    )
-    for trigger in triggers:
-        try:
-            if await trigger.is_visible():
-                await trigger.click(timeout=1500)
-                return "clicked"
-        except Exception:
-            continue
+        triggers = (
+            login.locator('[data-testid*="refresh"]:visible, [data-testid*="reload"]:visible').first,
+            login.get_by_role("button", name=_REFRESH_BTN_RE).first,
+            expired,
+        )
+        for trigger in triggers:
+            try:
+                if await _safe_visible(trigger):
+                    await trigger.click(timeout=1500)
+                    return "clicked"
+            except Exception:
+                continue
+    elif not force:
+        return ""
     if force:
         try:
             await page.reload(wait_until="commit", timeout=FIRST_RESPONSE_SECONDS * 1000)
@@ -214,10 +245,10 @@ async def _refresh_qr(page, *, force: bool = False) -> str:
 
 
 async def _is_qr_scanned(page) -> bool:
-    try:
-        return await _login_dialog(page).get_by_text(_SCANNED_RE).first.is_visible()
-    except Exception:
+    login = await _find_login_dialog(page)
+    if login is None:
         return False
+    return await _safe_visible(login.get_by_text(_SCANNED_RE).first)
 
 
 def _is_doubao_cookie(cookie: dict) -> bool:
