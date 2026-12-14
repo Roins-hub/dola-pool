@@ -345,11 +345,12 @@ def test_doubao_login_flow_passes_headless_flag(monkeypatch, tmp_path):
 
 def test_doubao_platform_aligns_user_agent_and_timezone():
     from dola_pool.identity.login.platforms import DOUBAO
-    from protocol.doubao_site import USER_AGENT
+    from dola_pool.identity.login.runtime import _native_chrome_ua
 
     assert DOUBAO.timezone == "Asia/Shanghai"
-    assert DOUBAO.user_agent == USER_AGENT
-    assert "HeadlessChrome" not in (DOUBAO.user_agent or "")
+    ua = _native_chrome_ua("134.0.6998.16")
+    assert "Chrome/134.0.6998.16" in ua
+    assert "HeadlessChrome" not in ua
 
 
 def test_login_window_passes_platform_user_agent_and_timezone(monkeypatch):
@@ -361,6 +362,8 @@ def test_login_window_passes_platform_user_agent_and_timezone(monkeypatch):
     captured = {}
 
     class FakeBrowser:
+        version = "134.0.6998.16"
+
         async def new_context(self, **kwargs):
             captured["context"] = kwargs
             return SimpleNamespace()
@@ -387,7 +390,8 @@ def test_login_window_passes_platform_user_agent_and_timezone(monkeypatch):
 
     asyncio.run(scenario())
     assert captured["launch"]["headless"] is True
-    assert captured["context"]["user_agent"] == DOUBAO.user_agent
+    assert "Chrome/134.0.6998.16" in captured["context"]["user_agent"]
+    assert "HeadlessChrome" not in captured["context"]["user_agent"]
     assert captured["context"]["timezone_id"] == "Asia/Shanghai"
     assert captured["context"]["locale"] == "zh-CN"
     assert captured["closed"] is True
