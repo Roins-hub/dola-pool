@@ -40,7 +40,7 @@ from dola_pool.identity.login.providers import default_registry
 from dola_pool.identity.login.service import LoginService
 from dola_pool.identity.cookie_export import CookieExportError, build_export
 from dola_pool.identity.cookie_login import import_cookie_account, import_cookie_accounts_from_text
-from dola_pool.identity.doubao_login import doubao_login_flow
+from dola_pool.identity.doubao_login import doubao_login_flow, use_headless as doubao_qr_use_headless
 from dola_pool.identity.credential_import import allocate_credentials, parse_account_text
 from dola_pool.identity.user_store import create_user as user_create
 from dola_pool.identity.user_store import delete_user as user_delete
@@ -2522,10 +2522,10 @@ async def admin_login(body: AdminLogin):
 
 
 def _qr_desktop_notice():
-    if sys.platform.startswith("linux") and not any(
-        os.getenv(key, "").strip() for key in ("DISPLAY", "WAYLAND_DISPLAY")
-    ):
-        return "服务进程未检测到图形桌面，豆包扫码登录不可用。"
+    if (not doubao_qr_use_headless()
+            and sys.platform.startswith("linux")
+            and not any(os.getenv(key, "").strip() for key in ("DISPLAY", "WAYLAND_DISPLAY"))):
+        return "当前已关闭豆包扫码无头模式，且服务进程未检测到图形桌面，豆包扫码登录不可用。"
     return ""
 
 
@@ -3849,9 +3849,22 @@ async def admin_account_add(body: AccountAdd, x_admin_key: str | None = Header(d
 
 
 @app.get("/api/admin/jobs")
-async def admin_jobs(x_admin_key: str | None = Header(default=None)):
+async def admin_jobs(response: Response = None, x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store, private"
     return {"jobs": JOBS}
+
+
+@app.post("/api/admin/jobs/{name}/login-refresh")
+async def admin_login_refresh(name: str, x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    try:
+        _login_service().refresh_qr(name)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return Response(content='{"ok":true}', media_type="application/json",
+                    headers={"Cache-Control": "no-store, private"})
 
 
 @app.post("/api/admin/jobs/{name}/login-answer")

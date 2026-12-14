@@ -113,6 +113,13 @@ class LoginService:
             raise ValueError("登录已结束，请刷新账号列表")
         control.submit(challenge_id, code)
 
+    def refresh_qr(self, name: str):
+        control = self.controls.get(name)
+        job = self.jobs.get(name, {})
+        if not control or job.get("status") != "running" or job.get("method") != "qr":
+            raise ValueError("扫码登录已结束，请刷新账号列表")
+        control.request_refresh()
+
     async def cancel(self, name: str):
         task = self.tasks.get(name)
         job = self.jobs.get(name, {})

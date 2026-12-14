@@ -19,15 +19,32 @@ class LoginControl:
         self.challenge_id = ""
         self.kind = ""
         self.actions = asyncio.Queue(maxsize=1)
+        self.refresh_event = asyncio.Event()
 
     def stage(self, message: str, phase="authorizing"):
         self.update(phase=phase, stage=message)
 
+    def set_qr(self, data_url: str):
+        self.update(phase="waiting_user", qr_image=data_url, qr_updated_at=time.time())
+
+    def clear_qr(self):
+        self.update(qr_image=None, qr_updated_at=None)
+
+    def request_refresh(self):
+        self.refresh_event.set()
+
+    def consume_refresh(self) -> bool:
+        if self.refresh_event.is_set():
+            self.refresh_event.clear()
+            return True
+        return False
+
     def clear(self):
         self.challenge_id = self.kind = ""
+        self.refresh_event.clear()
         while not self.actions.empty():
             self.actions.get_nowait()
-        self.update(challenge=None)
+        self.update(challenge=None, qr_image=None, qr_updated_at=None)
 
     def submit(self, challenge_id: str, code: str = ""):
         if not self.challenge_id or challenge_id != self.challenge_id or self.actions.full():

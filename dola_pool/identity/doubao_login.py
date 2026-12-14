@@ -1,5 +1,9 @@
-"""在服务主机的独立浏览器窗口中完成豆包官网登录。"""
+"""在服务主机的独立浏览器上下文中完成豆包官网扫码登录，并将二维码同步到管理面板。"""
 import asyncio
+import base64
+import hashlib
+import inspect
+import os
 import re
 from pathlib import Path
 
@@ -13,8 +17,28 @@ DOUBAO_CHAT = DOUBAO.chat_url
 LOGIN_SECONDS = 300
 OPEN_DIALOG_SECONDS = 90
 FIRST_RESPONSE_SECONDS = 15
+QR_POLL_SECONDS = 2.0
+MAX_QR_BYTES = 512 * 1024
 _INTERRUPTED = ("ERR_EMPTY_RESPONSE", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_RESET",
                 "ERR_NETWORK_CHANGED")
+_EXPIRED_RE = re.compile("二维码已过期|二维码已失效|点击刷新|重新获取")
+_REFRESH_BTN_RE = re.compile("刷新|重新获取|重试")
+_SCANNED_RE = re.compile("扫码成功|请在手机上确认|已扫描")
+
+
+def use_headless() -> bool:
+    """默认无头运行，使无桌面 Linux 服务器也能直接向网页管理面板推送二维码。"""
+    raw = os.getenv("DOLA_DOUBAO_QR_HEADLESS", "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return True
+
+
+def _login_dialog(page):
+    dialogs = page.locator('[role="dialog"]:visible')
+    return page.locator('[data-testid="login_content"]:visible').or_(
+        dialogs.filter(has_text=re.compile("手机号登录|扫码登录|飞书一键登录"))
+    ).first
 
 
 class DoubaoLoginError(RuntimeError):
@@ -69,9 +93,7 @@ async def _try_login_dialog(page, *, click_login: bool):
 
     dialogs = page.locator('[role="dialog"]:visible')
     promo = dialogs.filter(has_text=re.compile("立即下载|下载电脑版")).first
-    login = page.locator('[data-testid="login_content"]:visible').or_(
-        dialogs.filter(has_text=re.compile("手机号登录|扫码登录|飞书一键登录"))
-    ).first
+    login = _login_dialog(page)
     try:
         if await promo.is_visible():
             close = promo.get_by_role("button", name=re.compile("^(关闭|close)$", re.I)).first
@@ -107,48 +129,159 @@ async def _try_login_dialog(page, *, click_login: bool):
     return await login.is_visible() and not await promo.is_visible()
 
 
-async def _wait_for_login(context, page=None, stage=None):
+async def _capture_qr_image(page) -> bytes | None:
+    """仅截取登录框内的二维码元素，不读取页面其余内容。"""
+    login = _login_dialog(page)
+    try:
+        if not await login.is_visible():
+            return None
+    except Exception:
+        return None
+    candidates = (
+        login.locator('[data-testid="qrcode_image"]:visible').first,
+        login.locator('img[alt*="二维码"]:visible, img[alt*="扫码"]:visible').first,
+        login.locator('img[src^="data:image/"]:visible').first,
+        login.locator('canvas:visible').first,
+    )
+    for target in candidates:
+        try:
+            if not await target.is_visible():
+                continue
+            box = await target.bounding_box(timeout=1000)
+            if not box or box["width"] < 80 or box["height"] < 80:
+                continue
+            raw = await target.screenshot(type="png", timeout=3000)
+            if raw and len(raw) <= MAX_QR_BYTES:
+                return raw
+        except Exception:
+            continue
+    return None
+
+
+async def _refresh_qr(page, *, force: bool = False) -> str:
+    """刷新过期二维码或响应手动刷新请求。返回 '' / 'clicked' / 'reloaded'。"""
+    login = _login_dialog(page)
+    expired = login.get_by_text(_EXPIRED_RE).first
+    if not force:
+        try:
+            if not await expired.is_visible():
+                return ""
+        except Exception:
+            return ""
+    triggers = (
+        login.locator('[data-testid*="refresh"]:visible, [data-testid*="reload"]:visible').first,
+        login.get_by_role("button", name=_REFRESH_BTN_RE).first,
+        expired,
+    )
+    for trigger in triggers:
+        try:
+            if await trigger.is_visible():
+                await trigger.click(timeout=1500)
+                return "clicked"
+        except Exception:
+            continue
+    if force:
+        try:
+            await page.reload(wait_until="commit", timeout=FIRST_RESPONSE_SECONDS * 1000)
+            return "reloaded"
+        except Exception:
+            return ""
+    return ""
+
+
+async def _is_qr_scanned(page) -> bool:
+    try:
+        return await _login_dialog(page).get_by_text(_SCANNED_RE).first.is_visible()
+    except Exception:
+        return False
+
+
+async def _wait_for_login(context, page=None, stage=None, *, on_qr=None, refresh_requested=None):
     clock = asyncio.get_running_loop().time
     started = clock()
     opened = page is None
     last_message = ""
+    last_qr_digest = b""
+    last_qr_check = 0.0
+    can_inspect = page is not None and hasattr(page, "locator")
+
+    def notify(message: str):
+        nonlocal last_message
+        if stage and message != last_message:
+            stage(message)
+            last_message = message
+
     while context.pages:
         # 只使用本次新建的隔离上下文中属于豆包的登录态。
         cookies = await context.cookies(DOUBAO_CHAT)
         if DOUBAO.signed_in(cookies):
             return cookies
+        if refresh_requested and can_inspect and refresh_requested():
+            last_qr_digest = b""
+            last_qr_check = 0.0
+            notify("正在刷新豆包登录二维码")
+            outcome = await _refresh_qr(page, force=True)
+            if outcome == "reloaded":
+                opened = False
+                started = clock()
         if not opened:
             elapsed = clock() - started
             if elapsed < 12:
-                message = "正在等待豆包页面加载并打开登录选择框"
+                notify("正在等待豆包页面加载并打开登录选择框")
             elif elapsed < OPEN_DIALOG_SECONDS:
-                message = "登录框尚未出现，正在重试。也可以手动点击豆包页面的「登录」"
+                notify("登录框尚未出现，正在重试。也可以手动点击豆包页面的「登录」")
             else:
-                message = "请手动点击豆包页面的「登录」。如页面仍未加载完整，请检查代理或刷新窗口"
-            if stage and message != last_message:
-                stage(message)
-                last_message = message
+                notify("请手动点击豆包页面的「登录」。如页面仍未加载完整，请检查代理或刷新窗口")
             opened = await _try_login_dialog(page, click_login=elapsed < OPEN_DIALOG_SECONDS)
-            if opened and stage:
-                stage("豆包登录框已打开，请在官网窗口扫码确认。若只显示手机号登录，请切换到扫码登录")
-        await asyncio.sleep(0.4 if not opened and clock() - started < 12 else 1)
+            if opened and not on_qr:
+                notify("豆包登录框已打开，请在官网窗口扫码确认。若只显示手机号登录，请切换到扫码登录")
+        if opened and can_inspect:
+            if await _refresh_qr(page, force=False):
+                last_qr_digest = b""
+                last_qr_check = 0.0
+                notify("二维码已过期，正在自动刷新")
+            elif on_qr:
+                now = clock()
+                if not last_qr_digest or now - last_qr_check >= QR_POLL_SECONDS:
+                    last_qr_check = now
+                    png = await _capture_qr_image(page)
+                    if png:
+                        digest = hashlib.sha256(png).digest()
+                        if digest != last_qr_digest:
+                            last_qr_digest = digest
+                            on_qr("data:image/png;base64," + base64.b64encode(png).decode("ascii"))
+                            notify("请用豆包或飞书 App 扫描下方二维码并确认登录")
+                    elif not last_qr_digest:
+                        notify("正在加载豆包登录二维码")
+            if await _is_qr_scanned(page):
+                notify("已扫码，请在豆包或飞书 App 上确认登录")
+        await asyncio.sleep(0.4 if (not opened or (on_qr and not last_qr_digest)) and clock() - started < 12 else 1)
     raise WindowClosed("豆包登录窗口已关闭，未添加账号")
 
 
-async def doubao_login_flow(name: str, stage) -> list[dict]:
+async def doubao_login_flow(name: str, stage, *, on_qr=None, refresh_requested=None) -> list[dict]:
     if (Path("accounts") / name).exists():
         raise DoubaoLoginError("账号资料目录已存在，请使用新的账号名")
     failure = "无法获取豆包登录代理，请检查账号代理配置和可用节点"
     try:
         proxy = await asyncio.to_thread(proxy_kwargs_for, name)
-        failure = "无法启动豆包登录窗口，请检查服务主机的桌面环境和 Chromium 安装"
-        async with login_window(DOUBAO, proxy) as context:
+        failure = "无法启动豆包扫码浏览器，请检查服务主机的 Chromium 安装及运行库"
+        window_kwargs = {}
+        try:
+            if "headless" in inspect.signature(login_window).parameters:
+                window_kwargs["headless"] = use_headless()
+        except (TypeError, ValueError):
+            pass
+        async with login_window(DOUBAO, proxy, **window_kwargs) as context:
             page = await context.new_page()
             failure = "无法加载豆包登录页，请检查服务主机的网络和代理"
             await _open_login(page, stage, via_proxy=bool(proxy))
             failure = "豆包登录窗口通信中断，请重新打开扫码窗口"
             try:
-                return await asyncio.wait_for(_wait_for_login(context, page, stage), timeout=LOGIN_SECONDS)
+                return await asyncio.wait_for(
+                    _wait_for_login(context, page, stage, on_qr=on_qr, refresh_requested=refresh_requested),
+                    timeout=LOGIN_SECONDS,
+                )
             except TimeoutError:
                 raise LoginTimeout("豆包扫码等待超时，请重新添加") from None
     except (DoubaoLoginError, LoginTimeout):

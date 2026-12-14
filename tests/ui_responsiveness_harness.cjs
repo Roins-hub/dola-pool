@@ -175,5 +175,22 @@ const reply = (index,data,status=200) => requests[index].resolve({ok:status===20
   await cancelling;
   assert.equal(node('#dlg').style.display,'none');
   assert.equal(execute('loginProgressName'),'');
+  // 面板直接展示并刷新豆包扫码二维码，且拒绝非 PNG data URL。
+  execute("openLoginProgress('qr_acc','扫码登录')");
+  const qrPng='data:image/png;base64,iVBORw0KGgo=';
+  reply(16,{jobs:{qr_acc:{status:'running',method:'qr',phase:'waiting_user',cancellable:true,
+    stage:'请用豆包或飞书 App 扫描下方二维码并确认登录',qr_image:qrPng}}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(node('#loginQrBox').hidden,false);
+  assert.equal(node('#loginQrImg').src,qrPng);
+  const refreshing=execute('refreshLoginQr()');
+  assert.equal(requests[17].path,'/api/admin/jobs/qr_acc/login-refresh');
+  reply(17,{ok:true});
+  await refreshing;
+  reply(18,{jobs:{qr_acc:{status:'running',method:'qr',phase:'waiting_user',cancellable:true,
+    stage:'等待扫码',qr_image:'javascript:alert(1)'}}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(node('#loginQrBox').hidden,true);
+  assert.equal(node('#loginQrImg').src,'');
   console.log('local controls, pending GET deduplication, immediate dialogs, input preservation, stale response and retry: passed');
 })().catch(e=>{console.error(e);process.exit(1)});

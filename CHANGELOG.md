@@ -8,10 +8,10 @@
 
 ### 新增功能
 
-- **分平台添加账号与豆包扫码登录**：管理面板「添加账号」改为先选择账号平台（Dola / 豆包），再展示对应支持的登录方式。Dola 支持 Google 登录、Apple 登录与 Cookie 导入；豆包默认提供服务主机独立浏览器窗口扫码登录（并保留 Cookie 导入），扫码确认后自动提取登录态、在线验证并入池。
+- **分平台添加账号与面板直接显示豆包扫码二维码**：管理面板「添加账号」改为先选择账号平台（Dola / 豆包），再展示对应支持的登录方式。Dola 支持 Google 登录、Apple 登录与 Cookie 导入；豆包默认支持扫码登录（并保留 Cookie 导入），服务端默认无头打开豆包登录页并截取二维码实时推送到管理面板展示，支持过期自动刷新、面板手动「刷新二维码」、已扫码状态提示及登录后自动清除二维码并验证入池。
 - **1024Proxy 白名单动态代理预设**：代理管理「标准添加 → 配置预设」新增「1024Proxy 白名单」，支持 TXT 与 JSON 两种返回格式解析，依据链接中的 `time` 参数（1–120 分钟）自动设置 Sticky IP 节点有效期；保存配置仅写入参数，不主动触发提取。
 - **快代理私密代理预设（官方 SDK）**：代理管理新增「快代理 · 私密代理」预设，服务端通过快代理官方 Python SDK（`kdl==0.2.21`）的 `Client.get_dps` 提取节点，支持 Token 与 HMAC-SHA1 两种 API 鉴权及账号密码 / IP 白名单节点鉴权，订单密钥经加密保存且不在列表与报错中暴露。
-- **Linux 图形桌面环境检测**：服务端检测 Linux 运行环境是否存在 `DISPLAY` 或 `WAYLAND_DISPLAY`；未检测到图形桌面时，自动在平台登录目录中标注豆包扫码登录不可用，面板隐藏提交入口并给出明确提示，直接提交请求返回 HTTP 409 且不创建占位任务。
+- **无头模式与 Linux 桌面环境检测**：豆包扫码默认以无头模式运行（支持无桌面 Linux 服务器直接通过网页管理面板扫码）；若显式设置 `DOLA_DOUBAO_QR_HEADLESS=0` 启用有头窗口且 Linux 未检测到 `DISPLAY` / `WAYLAND_DISPLAY`，接口会自动标注不可用并在提交时返回 HTTP 409 且不创建占位任务。
 - **架构与代理使用文档**：新增 `ARCHITECTURE.md`（代码结构与调用链）、`AGENTS.md` / `AGENTS.zh-CN.md` 及 `.tours/architect-dola-pool.tour` 源码导览，并在 `PROXY.md` 补充 1024Proxy 与快代理预设配置及节点池使用说明。
 
 ### 功能优化
@@ -38,7 +38,7 @@
 
 - **对外接口与命令行入口兼容**：视频与图片客户接口、Ark 兼容接口、旧版省略 `site` / `login_method` 的添加账号请求、旧版 Apple 登录交互路径（`apple-answer`、`apple-cancel`）均保持兼容；根目录 `server.py`、`config.py`、`add_account.py`、`login.py`、`verify_login.py` 入口保持不变。
 - **内部 Python 导入路径变更**：直接导入项目内部 Python 模块的外部脚本或自定义扩展需迁移至 `dola_pool.<子包>.<模块>`（例如 `from dola_pool.tasks.store import TaskStore`）；原根目录诊断脚本改为 `python -m scripts.<模块名>` 调用。
-- **豆包扫码登录运行环境限制**：豆包扫码依赖服务主机可见图形桌面与 Patchright Chromium；无桌面 Linux 服务器或纯 API Docker 部署请继续使用「Cookie 导入」。检测到显示环境也不代表远程管理员能直接看到宿主机桌面。
+- **豆包扫码登录运行环境限制**：豆包扫码默认在服务端无头 Chromium 中运行并向管理面板推送二维码，适用于有/无桌面的 Linux 及 Windows/macOS 服务器；未安装 Patchright Chromium 的纯 API Docker 镜像请继续使用「Cookie 导入」。如需本地桌面弹窗可配置 `DOLA_DOUBAO_QR_HEADLESS=0`。
 
 ### 升级注意事项
 

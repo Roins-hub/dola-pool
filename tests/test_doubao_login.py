@@ -30,6 +30,11 @@ def test_headless_linux_rejects_before_job(srv, monkeypatch):
     monkeypatch.setattr(srv.sys, "platform", "linux")
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("DOLA_DOUBAO_QR_HEADLESS", raising=False)
+    # 默认无头模式支持无桌面 Linux 直接在网页面板展示二维码。
+    assert "unavailable" not in srv._login_catalog()["doubao"]["methods"]["qr"]
+    # 显式关闭无头模式时，无图形桌面的 Linux 仍拒绝创建任务。
+    monkeypatch.setenv("DOLA_DOUBAO_QR_HEADLESS", "0")
     method = srv._login_catalog()["doubao"]["methods"]["qr"]
     assert "图形桌面" in method["unavailable"]
     with pytest.raises(HTTPException) as exc:
@@ -233,3 +238,106 @@ def test_first_response_retries_once_on_same_page(second_ok):
     assert first.args == second.args == (doubao_login.DOUBAO_CHAT,)
     assert first.kwargs["wait_until"] == second.kwargs["wait_until"] == "commit"
     assert 0 < second.kwargs["timeout"] <= first.kwargs["timeout"] <= 15000
+
+
+def test_panel_qr_image_streamed_refreshed_and_cleared(srv, monkeypatch):
+    import base64
+    from fastapi import Response
+
+    cookies = [{"name": "sessionid", "domain": ".doubao.com", "value": "private-qr"}]
+    png1 = b"\x89PNG\r\n\x1a\nqr-v1"
+    png2 = b"\x89PNG\r\n\x1a\nqr-v2"
+    url1 = "data:image/png;base64," + base64.b64encode(png1).decode("ascii")
+    url2 = "data:image/png;base64," + base64.b64encode(png2).decode("ascii")
+    ready = asyncio.Event()
+    finish = asyncio.Event()
+    refreshed = asyncio.Event()
+
+    async def fake_flow(name, stage, *, on_qr=None, refresh_requested=None):
+        assert on_qr is not None and refresh_requested is not None
+        on_qr(url1)
+        stage("请用豆包或飞书 App 扫描下方二维码并确认登录")
+        ready.set()
+        while not refresh_requested():
+            await asyncio.sleep(0.01)
+        on_qr(url2)
+        refreshed.set()
+        await finish.wait()
+        return cookies
+
+    monkeypatch.setattr(srv, "doubao_login_flow", fake_flow)
+    monkeypatch.setattr(srv, "bind_selected_proxy", Mock())
+    monkeypatch.setattr(srv, "import_cookie_account", AsyncMock(return_value={"verified": True}))
+
+    async def scenario():
+        await srv.admin_account_add(srv.AccountAdd(name="panelqr", site="doubao", login_method="qr"))
+        await asyncio.wait_for(ready.wait(), timeout=2)
+        resp = Response()
+        payload = await srv.admin_jobs(response=resp)
+        assert resp.headers["Cache-Control"] == "no-store, private"
+        assert payload["jobs"]["panelqr"]["qr_image"] == url1
+        await srv.admin_login_refresh("panelqr")
+        await asyncio.wait_for(refreshed.wait(), timeout=2)
+        assert srv.JOBS["panelqr"]["qr_image"] == url2
+        finish.set()
+        await srv.LOGIN_TASKS["panelqr"]
+
+    asyncio.run(scenario())
+    assert srv.JOBS["panelqr"]["status"] == "success"
+    assert srv.JOBS["panelqr"]["qr_image"] is None
+    assert "private-qr" not in json.dumps(srv.JOBS)
+
+
+def test_wait_for_login_captures_deduplicates_and_refreshes_qr(monkeypatch):
+    from dola_pool.identity import doubao_login
+
+    cookies = [{"name": "sessionid", "value": "test"}]
+    png1 = b"\x89PNG\r\n\x1a\nfirst"
+    png2 = b"\x89PNG\r\n\x1a\nsecond"
+    # 轮次：1 首次截图 png1，2 相同截图跳过推送，3 收到手动刷新请求 -> 截图 png2，4 登录成功
+    context = SimpleNamespace(pages=[object()], cookies=AsyncMock(side_effect=[[], [], [], cookies]))
+    page = SimpleNamespace(locator=Mock())
+    monkeypatch.setattr(doubao_login, "_try_login_dialog", AsyncMock(return_value=True))
+    monkeypatch.setattr(doubao_login, "_capture_qr_image", AsyncMock(side_effect=[png1, png1, png2]))
+    refresh_mock = AsyncMock(side_effect=["", "", "clicked", ""])
+    monkeypatch.setattr(doubao_login, "_refresh_qr", refresh_mock)
+    monkeypatch.setattr(doubao_login, "_is_qr_scanned", AsyncMock(return_value=False))
+    monkeypatch.setattr(doubao_login, "QR_POLL_SECONDS", 0.0)
+    monkeypatch.setattr(doubao_login.asyncio, "sleep", AsyncMock())
+
+    qr_updates = []
+    messages = []
+    refresh_flags = iter([False, False, True, False])
+    result = asyncio.run(doubao_login._wait_for_login(
+        context, page, messages.append,
+        on_qr=qr_updates.append,
+        refresh_requested=lambda: next(refresh_flags, False),
+    ))
+    assert result == cookies
+    assert len(qr_updates) == 2
+    assert qr_updates[0].startswith("data:image/png;base64,")
+    assert qr_updates[0] != qr_updates[1]
+    assert any("刷新" in m for m in messages)
+    assert any("扫描下方二维码" in m for m in messages)
+
+
+def test_doubao_login_flow_passes_headless_flag(monkeypatch, tmp_path):
+    from dola_pool.identity import doubao_login
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(doubao_login, "proxy_kwargs_for", lambda name: None)
+    seen = []
+
+    @asynccontextmanager
+    async def fake_window(platform, selected, *, headless=False):
+        seen.append(headless)
+        page = SimpleNamespace(goto=AsyncMock(return_value=SimpleNamespace(status=200)))
+        yield SimpleNamespace(new_page=AsyncMock(return_value=page), pages=[page],
+                              cookies=AsyncMock(return_value=[{"name": "sessionid", "value": "ok"}]))
+
+    monkeypatch.setattr(doubao_login, "login_window", fake_window)
+    monkeypatch.delenv("DOLA_DOUBAO_QR_HEADLESS", raising=False)
+    asyncio.run(doubao_login.doubao_login_flow("acc_h1", Mock()))
+    monkeypatch.setenv("DOLA_DOUBAO_QR_HEADLESS", "0")
+    asyncio.run(doubao_login.doubao_login_flow("acc_h2", Mock()))
+    assert seen == [True, False]

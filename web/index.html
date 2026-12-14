@@ -2773,7 +2773,7 @@ function pendingAddRows(jobs,inPool){
         ?`<span class="badge b-blue">加号中 ${secs}s</span><div class="tiny">${esc(j.stage||'')}</div>`
         :`<span class="badge b-red" title="${esc(j.error)}">加号失败</span><div class="tiny">${esc((j.error||'').slice(0,80))}</div>`;
       const src=`<span class="badge b-green">${esc(j.label||'账号登录')}</span>`;
-      const ops=j.status==='running'?`<button class="btn btn-p" onclick="openLoginProgress('${esc(n)}')">${j.challenge?'处理登录验证':'查看登录进度'}</button>`
+      const ops=j.status==='running'?`<button class="btn btn-p" onclick="openLoginProgress('${esc(n)}','${esc(j.label||'添加账号')}')">${j.challenge?'处理登录验证':j.qr_image?'查看扫码二维码':'查看登录进度'}</button>`
         :'<div class="video-wrap">'+(j.retryable?`<button class="btn" onclick="retryAddJob('${esc(n)}')">重试</button>`
           :`<button class="btn" onclick="retryLogin('${esc(n)}')">重新添加</button>`)
           +`<button class="btn btn-danger" onclick="deleteAddJob('${esc(n)}')">删除</button></div>`;
@@ -3688,10 +3688,11 @@ const loginForms={
     values:()=>({cookies:q('#f_cookies').value.trim(),cookie_skip_verify:q('#f_skip').checked})
   },
   qr:{
-    button:'打开豆包扫码',
+    button:'获取豆包二维码',
     fields:()=>`<div class="dlg-sec">
-        <strong>在豆包官网扫码</strong>
-        <p class="hint">二维码仅在服务主机的桌面窗口显示，当前面板不显示二维码。扫码有效期以官网为准，等待上限为 5 分钟。</p>
+        <strong>在面板直接扫码登录豆包</strong>
+        <p class="hint">点击下方按钮后，服务端会在后台打开豆包登录页并把二维码直接显示在当前窗口。请在 5 分钟内用豆包或飞书 App 扫码并确认。</p>
+        <p class="hint">登录后自动保存并验证登录态。若当前环境未安装 Chromium（如纯 API Docker 镜像），请改用 Cookie 导入。</p>
       </div>`,
     values:()=>({})
   }
@@ -3752,6 +3753,10 @@ function stopLoginProgress(){clearTimeout(loginProgressTimer);loginProgressTimer
 function openLoginProgress(name,label='添加账号'){
   showDlg(`<h2>${esc(label)}</h2><p translate="no">${esc(name)}</p>
     <p id="loginStage" role="status">正在读取登录进度…</p>
+    <div id="loginQrBox" hidden style="margin:12px 0;text-align:center">
+      <img id="loginQrImg" alt="豆包登录二维码" style="width:220px;height:220px;max-width:100%;object-fit:contain;background:#fff;padding:8px;border:1px solid var(--line);border-radius:10px;display:inline-block">
+      <div style="margin-top:8px"><button id="loginQrRefresh" type="button" class="btn" onclick="refreshLoginQr()">刷新二维码</button></div>
+    </div>
     <div id="loginCodeBox" hidden><label>六位验证码</label><input id="loginCode" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
       <button class="btn btn-p" onclick="submitLoginAnswer()">提交验证码</button></div>
     <button id="loginContinue" class="btn btn-p" hidden onclick="submitLoginAnswer()">确认继续授权</button>
@@ -3762,6 +3767,7 @@ function openLoginProgress(name,label='添加账号'){
 async function pollLoginProgress(epoch){
   const name=loginProgressName;
   if(!name||epoch!==dialogEpoch)return;
+  let nextPoll=2000;
   try{
     const job=(await api('/api/admin/jobs')).jobs[name];
     if(epoch!==dialogEpoch||name!==loginProgressName)return;
@@ -3769,6 +3775,18 @@ async function pollLoginProgress(epoch){
     const done=job?.verified===false?'账号已加入号池，登录态尚未验证，请到账号列表点“验证”。':'登录成功，账号已加入号池';
     q('#loginStage').textContent=running?(job.stage||'等待登录'):job?.status==='success'?done:job?.error||'登录任务已结束';
     q('#loginClose').textContent=running?'关闭窗口，后台继续':'关闭';
+    const qr=running&&typeof job.qr_image==='string'&&job.qr_image.startsWith('data:image/png;base64,')?job.qr_image:'';
+    const qrBox=q('#loginQrBox'),qrImg=q('#loginQrImg');
+    if(qrBox){
+      qrBox.hidden=!qr;
+      if(qr&&qrImg&&qrImg.src!==qr){
+        qrImg.src=qr;
+        if(q('#loginFeedback').textContent.includes('刷新二维码'))q('#loginFeedback').textContent='';
+      }else if(!qr&&qrImg){
+        qrImg.src='';
+      }
+    }
+    if(running&&job.method==='qr'&&!qr)nextPoll=1200;
     const challenge=running?job.challenge:null;
     if(loginChallengeId!==(challenge?.id||''))q('#loginCode').value='';
     loginChallengeId=challenge?.id||'';
@@ -3776,7 +3794,21 @@ async function pollLoginProgress(epoch){
     q('#loginCancel').hidden=!running||!job.cancellable||job.phase==='initializing';
     if(!running){q('#loginFeedback').textContent='';stopLoginProgress();refresh();return;}
   }catch(e){if(epoch!==dialogEpoch)return;q('#loginFeedback').textContent=e.message;}
-  if(epoch===dialogEpoch&&loginProgressName)loginProgressTimer=setTimeout(()=>pollLoginProgress(epoch),2000);
+  if(epoch===dialogEpoch&&loginProgressName)loginProgressTimer=setTimeout(()=>pollLoginProgress(epoch),nextPoll);
+}
+async function refreshLoginQr(){
+  const name=loginProgressName,epoch=dialogEpoch;if(!name)return;
+  const button=q('#loginQrRefresh');if(button)button.disabled=true;
+  q('#loginFeedback').textContent='正在请求刷新二维码…';
+  try{
+    await api('/api/admin/jobs/'+encodeURIComponent(name)+'/login-refresh',{method:'POST'});
+    if(epoch===dialogEpoch&&name===loginProgressName){
+      q('#loginFeedback').textContent='已请求刷新二维码，请稍候…';
+      clearTimeout(loginProgressTimer);
+      pollLoginProgress(epoch);
+    }
+  }catch(e){if(epoch===dialogEpoch)q('#loginFeedback').textContent=e.message;}
+  finally{if(epoch===dialogEpoch&&button)button.disabled=false;}
 }
 async function submitLoginAnswer(){
   if(!loginProgressName||!loginChallengeId)return;

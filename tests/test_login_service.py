@@ -132,3 +132,35 @@ def test_legacy_cookie_selection_and_explicit_method_conflict():
     assert req.site == "doubao" and provider.key == "cookie" and not provider.save_credentials
     with pytest.raises(ValueError):
         service.prepare(LoginRequest(name="old", login_method="google", cookies=cookies))
+
+
+def test_qr_refresh_control_and_cleanup():
+    async def scenario():
+        registry = LoginRegistry()
+        platform = Platform("doubao", "豆包", "https://www.doubao.com/chat/", "zh-CN")
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def handler(req, control, actions):
+            control.set_qr("data:image/png;base64,AAAA")
+            entered.set()
+            await release.wait()
+            assert control.consume_refresh() is True
+            assert control.consume_refresh() is False
+            return LoginResult("cookie", True)
+
+        provider = Provider("qr", "扫码登录", "qr", "qr", lambda req: None, handler, cancellable=True)
+        registry.register(platform, provider)
+        service = LoginService(registry, Mock(), pool=Mock(), jobs={}, tasks={}, controls={},
+                               semaphore=asyncio.Semaphore(1), holder={"what": ""})
+        task = service.start(*service.prepare(LoginRequest(name="qr1", site="doubao", login_method="qr")))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        assert service.jobs["qr1"]["qr_image"] == "data:image/png;base64,AAAA"
+        service.refresh_qr("qr1")
+        release.set()
+        await task
+        assert service.jobs["qr1"]["qr_image"] is None
+        with pytest.raises(ValueError):
+            service.refresh_qr("qr1")
+
+    asyncio.run(scenario())

@@ -23,23 +23,24 @@ def account_profile(name: str, *, allow_existing=False):
 
 
 @asynccontextmanager
-async def login_window(platform: Platform, proxy, *, profile: Path | None = None):
+async def login_window(platform: Platform, proxy, *, profile: Path | None = None, headless: bool = False):
     from patchright.async_api import async_playwright
+    from dola_pool.automation.browser import LAUNCH_ARGS
 
     settings = {"locale": platform.locale}
     if platform.timezone:
         settings["timezone_id"] = platform.timezone
     async with async_playwright() as pw:
         if profile is None:
-            browser = await pw.chromium.launch(headless=False, proxy=proxy)
+            settings["viewport"] = {"width": 1280, "height": 800}
+            browser = await pw.chromium.launch(headless=headless, proxy=proxy, args=LAUNCH_ARGS)
             try:
                 yield await browser.new_context(**settings)
             finally:
                 await browser.close()
         else:
-            from dola_pool.automation.browser import LAUNCH_ARGS
             context = await pw.chromium.launch_persistent_context(
-                str(profile), headless=False, proxy=proxy, args=LAUNCH_ARGS, **settings)
+                str(profile), headless=headless, proxy=proxy, args=LAUNCH_ARGS, **settings)
             try:
                 yield context
             finally:

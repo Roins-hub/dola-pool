@@ -41,12 +41,14 @@ async def run():
               <div data-testid="qrcode_image" hidden>隐藏占位</div>
               <div data-testid="qrcode_switcher" style="width:56px;height:56px;clip-path:polygon(0 0,100% 0,100% 100%)"
                 onclick="this.nextElementSibling.hidden=false"></div>
-              <div data-testid="qrcode_image" hidden>扫码登录</div>
+              <div data-testid="qrcode_image" hidden style="width:160px;height:160px;background:#fff;border:4px solid #000">扫码登录</div>
             </section>
         """)
         assert await doubao_login._try_login_dialog(page, click_login=True)
         assert await page.get_by_text("扫码登录").is_visible()
         assert not await page.get_by_text("下载电脑版").is_visible()
+        png = await doubao_login._capture_qr_image(page)
+        assert png and png.startswith(b"\x89PNG\r\n\x1a\n")
         await browser.close()
 
 

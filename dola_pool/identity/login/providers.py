@@ -1,4 +1,5 @@
 """各登录策略只负责自身校验、授权和登录态保存。"""
+import inspect
 import json
 
 from dola_pool.generation import sites
@@ -80,8 +81,18 @@ async def doubao_qr(req, control, actions):
     def progress(message):
         control.stage(message, "waiting_user")
 
-    cookies = await actions.qr(req.name, progress)
-    # 登录完成后进入不可取消的入池阶段，避免在写入资料后留下半个账号。
+    kwargs = {}
+    try:
+        params = inspect.signature(actions.qr).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "on_qr" in params:
+        kwargs["on_qr"] = control.set_qr
+    if "refresh_requested" in params:
+        kwargs["refresh_requested"] = control.consume_refresh
+    cookies = await actions.qr(req.name, progress, **kwargs)
+    # 登录完成后立即清理二维码并进入不可取消的入池阶段，避免在写入资料后留下半个账号。
+    control.clear_qr()
     control.update(cancellable=False)
     control.stage("正在验证豆包登录态", "verifying")
     result = await actions.import_cookies(req.name, cookies, require_login=True)
