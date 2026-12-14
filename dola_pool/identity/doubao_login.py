@@ -300,6 +300,7 @@ def _attach_qr_network_hooks(page, qr_state: dict):
     """直接监听官方 /passport/web/get_qrcode 与 check_qrconnect 响应，获取无损原图二维码与精准扫码状态。"""
     if page is None or not hasattr(page, "on"):
         return
+    pending: set[asyncio.Task] = set()
 
     async def handle_response(response):
         url = getattr(response, "url", "") or ""
@@ -327,7 +328,9 @@ def _attach_qr_network_hooks(page, qr_state: dict):
     def on_response(response):
         url = getattr(response, "url", "") or ""
         if _GET_QRCODE_PATH in url or _CHECK_QRCODE_PATH in url:
-            asyncio.create_task(handle_response(response))
+            task = asyncio.create_task(handle_response(response))
+            pending.add(task)
+            task.add_done_callback(pending.discard)
 
     page.on("response", on_response)
 
