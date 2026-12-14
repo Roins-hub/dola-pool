@@ -22,7 +22,22 @@ def srv(monkeypatch):
     monkeypatch.setattr(server, "get_account_proxy", lambda name: None)
     monkeypatch.setattr(server, "set_account_proxy", Mock())
     monkeypatch.setattr(server.cred_store, "store", Mock(side_effect=AssertionError))
+    monkeypatch.setenv("DISPLAY", ":mock")
     return server
+
+
+def test_headless_linux_rejects_before_job(srv, monkeypatch):
+    monkeypatch.setattr(srv.sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    method = srv._login_catalog()["doubao"]["methods"]["qr"]
+    assert "图形桌面" in method["unavailable"]
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(srv.admin_account_add(srv.AccountAdd(name="sample", site="doubao", login_method="qr")))
+    assert exc.value.status_code == 409
+    assert not srv.JOBS and "sample" not in srv.LOGIN_TASKS
+    monkeypatch.setenv("WAYLAND_DISPLAY", "mock")
+    assert "unavailable" not in srv._login_catalog()["doubao"]["methods"]["qr"]
 
 
 @pytest.mark.parametrize("fields", [
@@ -95,8 +110,8 @@ def test_closed_window_does_not_add_account(srv, monkeypatch):
         await srv.LOGIN_TASKS["newqr"]
     asyncio.run(add())
     srv.set_account_proxy.assert_called_once_with("newqr", None)
-    assert srv.JOBS["newqr"]["status"] == "failed"
-    assert srv.JOBS["newqr"]["phase"] == "cancelled"
+    assert "newqr" not in srv.JOBS
+    assert "newqr" not in srv.LOGIN_TASKS
     srv.pool.ensure_account.assert_not_called()
     assert not srv.ADD_ACCOUNT_SEM.locked()
 

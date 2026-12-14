@@ -82,10 +82,10 @@ class LoginService:
                     self.holder["what"] = ""
             job.update(status="success", phase="success", verified=result.verified)
         except asyncio.CancelledError:
-            job.update(status="failed", phase="cancelled", error="已取消" + provider.label)
+            job.update(status="cancelled", phase="cancelled")
             raise
-        except LoginCancelled as exc:
-            job.update(status="failed", phase="cancelled", error=str(exc))
+        except LoginCancelled:
+            job.update(status="cancelled", phase="cancelled")
         except LoginTimeout as exc:
             job.update(status="failed", phase="timeout", error=str(exc))
         except Exception as exc:
@@ -97,8 +97,15 @@ class LoginService:
         finally:
             control.clear()
             job.update(cancellable=False, stage="", finished_at=time.time())
-            self.controls.pop(name, None)
+            if self.controls.get(name) is control:
+                self.controls.pop(name)
+            self._finish(name, job, asyncio.current_task())
+
+    def _finish(self, name, job, task):
+        if self.tasks.get(name) is task:
             self.tasks.pop(name, None)
+        if job.get("phase") == "cancelled" and self.jobs.get(name) is job:
+            self.jobs.pop(name)
 
     def answer(self, name: str, challenge_id: str, code: str):
         control = self.controls.get(name)
@@ -118,6 +125,6 @@ class LoginService:
         except asyncio.CancelledError:
             # 协程可能在尚未执行第一行时就被取消。
             if self.tasks.get(name) is task:
-                self.tasks.pop(name)
-                job.update(status="failed", phase="cancelled", stage="", challenge=None,
-                           error="已取消" + job["label"], cancellable=False, finished_at=time.time())
+                job.update(status="cancelled", phase="cancelled", stage="", challenge=None,
+                           cancellable=False, finished_at=time.time())
+                self._finish(name, job, task)

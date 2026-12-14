@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import os
+import sys
 import re
 import secrets
 import shutil
@@ -2520,6 +2521,22 @@ async def admin_login(body: AdminLogin):
     }
 
 
+def _qr_desktop_notice():
+    if sys.platform.startswith("linux") and not any(
+        os.getenv(key, "").strip() for key in ("DISPLAY", "WAYLAND_DISPLAY")
+    ):
+        return "服务进程未检测到图形桌面，豆包扫码登录不可用。"
+    return ""
+
+
+def _login_catalog():
+    catalog = LOGIN_REGISTRY.catalog()
+    notice = _qr_desktop_notice()
+    if notice:
+        catalog["doubao"]["methods"]["qr"]["unavailable"] = notice
+    return catalog
+
+
 @app.get("/api/admin/accounts")
 async def admin_accounts(x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
@@ -2538,7 +2555,7 @@ async def admin_accounts(x_admin_key: str | None = Header(default=None)):
         acc["exit_probe_detail"] = sess.get("last_probe_detail", "")
     return {
         "v20_durations": list(config.V20_DURATIONS),
-        "login_platforms": LOGIN_REGISTRY.catalog(),
+        "login_platforms": _login_catalog(),
         "accounts": accounts,
         "engine": pool.engine_snapshot(),
         "next_reset_at": pool.next_quota_reset_at(),
@@ -3807,6 +3824,10 @@ async def admin_account_add(body: AccountAdd, x_admin_key: str | None = Header(d
         raise HTTPException(409, "add job running")
     try:
         req, provider = _login_service().prepare(body)
+        if req.site == "doubao" and provider.key == "qr":
+            notice = _qr_desktop_notice()
+            if notice:
+                raise HTTPException(409, notice)
     except json.JSONDecodeError:
         raise HTTPException(422, "Cookie JSON 格式错误") from None
     except ValueError as exc:

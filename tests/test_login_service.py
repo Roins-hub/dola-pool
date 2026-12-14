@@ -65,7 +65,7 @@ def test_cancel_queued_job_preserves_queue_owner(before_start):
             with pytest.raises(ValueError):
                 service.start(*service.prepare(request()))
             await service.cancel("test")
-            assert service.jobs["test"]["phase"] == "cancelled"
+            assert "test" not in service.jobs
             assert service.holder["what"] == "other"
             assert not service.controls and not service.tasks
 
@@ -85,6 +85,21 @@ def test_failed_provider_does_not_publish_account(error, phase):
         assert "private-test" not in json.dumps(service.jobs)
         assert not service.controls and not service.tasks and not service.semaphore.locked()
         service.pool.ensure_account.assert_not_called()
+
+    asyncio.run(scenario())
+
+
+def test_old_cleanup_does_not_remove_replacement():
+    async def scenario():
+        service = make_service(Mock())
+        old = {"phase": "cancelled"}
+        new = {"phase": "pending"}
+        replacement = object()
+        service.jobs["test"] = new
+        service.tasks["test"] = replacement
+        service._finish("test", old, asyncio.current_task())
+        assert service.jobs["test"] is new
+        assert service.tasks["test"] is replacement
 
     asyncio.run(scenario())
 

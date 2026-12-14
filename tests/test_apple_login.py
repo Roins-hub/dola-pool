@@ -250,7 +250,7 @@ def test_cancel_while_waiting_clears_the_job_and_releases_the_queue(srv, monkeyp
         await server.admin_apple_cancel("new_apple")
     _run(scenario())
     assert not server.LOGIN_CONTROLS and not server.LOGIN_TASKS and not server.ADD_ACCOUNT_SEM.locked()
-    assert server.JOBS["new_apple"]["status"] == "failed" and not server.JOBS["new_apple"]["challenge"]
+    assert "new_apple" not in server.JOBS
 
 
 def test_apple_source_is_not_automatically_relogged_through_google(srv, monkeypatch):

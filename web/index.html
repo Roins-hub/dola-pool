@@ -3305,7 +3305,8 @@ async function finishAddProxyChoices(epoch){
 function updateAddProxySection(){
   const slot=q('#dlg [data-add-proxy]');if(!slot)return;
   slot.innerHTML=addProxyPickerContent(slot.dataset.addProxy==='multiple',slot.dataset.requireProxy==='true');
-  q('#dlg .row .btn-p').disabled=addProxyLoading||addProxyError;
+  const submit=q('#dlg .row .btn-p');
+  if(submit)submit.disabled=addProxyLoading||addProxyError;
 }
 function retryAddProxyChoices(){
   addProxyLoading=true;addProxyError=false;updateAddProxySection();
@@ -3690,14 +3691,20 @@ const loginForms={
     button:'打开豆包扫码',
     fields:()=>`<div class="dlg-sec">
         <strong>在豆包官网扫码</strong>
-        <p class="hint">浏览器会在运行服务的电脑上打开。请在 5 分钟内用豆包或飞书 App 扫码并确认，关闭窗口可取消。</p>
-        <p class="hint">登录后将保存此账号的登录态并在线验证。无法看到服务主机桌面时，请选择 Cookie 导入。</p>
+        <p class="hint">二维码仅在服务主机的桌面窗口显示，当前面板不显示二维码。扫码有效期以官网为准，等待上限为 5 分钟。</p>
       </div>`,
     values:()=>({})
   }
 };
 function renderAddAccountForm(){
   const method=loginPlatforms[addSite].methods[addMode],form=loginForms[method.form];
+  if(method.unavailable){
+    showDlg(`<h2>添加账号</h2>${addModeSwitch()}
+      <input id="f_name" type="hidden" value="${esc(nextAccName())}">
+      <p role="status" class="hint">${esc(method.unavailable)}</p>
+      <div class="row"><button class="btn" onclick="hide('dlg')">关闭</button></div>`);
+    return;
+  }
   if(!form)return showDlg(`<h2>添加账号</h2>${addModeSwitch()}<p>当前版本不支持此表单，请更新面板。</p><button class="btn" onclick="hide('dlg')">关闭</button>`);
   showDlg(`<h2>添加账号</h2>${addModeSwitch()}
     <label for="f_name">账号名</label><input id="f_name" value="${esc(nextAccName())}">
@@ -3709,6 +3716,7 @@ function renderAddAccountForm(){
 async function submitAddAccount(){
   if(addProxyLoading||addProxyError)return;
   const method=loginPlatforms[addSite].methods[addMode];
+  if(method.unavailable)return;
   const body={site:addSite,login_method:addMode,name:q('#f_name').value.trim(),proxy_id:singleAddProxy||null,
     ...loginForms[method.form].values()};
   if(!body.name)return alert('请填写账号名');
@@ -3784,7 +3792,11 @@ async function submitLoginAnswer(){
 async function cancelLogin(){
   const name=loginProgressName,epoch=dialogEpoch;if(!name)return;
   const button=q('#loginCancel');button.disabled=true;
-  try{await api('/api/admin/jobs/'+encodeURIComponent(name)+'/login-cancel',{method:'POST'});if(epoch===dialogEpoch){clearTimeout(loginProgressTimer);pollLoginProgress(epoch);}refresh();}
+  try{
+    await api('/api/admin/jobs/'+encodeURIComponent(name)+'/login-cancel',{method:'POST'});
+    if(epoch===dialogEpoch&&name===loginProgressName)hide('dlg');
+    refresh();
+  }
   catch(e){if(epoch===dialogEpoch){button.disabled=false;q('#loginFeedback').textContent=e.message;}}
 }
 

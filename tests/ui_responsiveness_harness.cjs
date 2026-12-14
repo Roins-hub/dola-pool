@@ -163,5 +163,17 @@ const reply = (index,data,status=200) => requests[index].resolve({ok:status===20
   const oldServer=execute("submitProxy('')");
   reply(14,{proxies:[]});await oldServer;
   assert.equal(requests.length,15);
+  execute(`loginPlatforms.doubao.methods.qr.unavailable='未检测到图形桌面';
+    addSite='doubao';addMode='qr';renderAddAccountForm();`);
+  assert(dialog().includes('未检测到图形桌面'));
+  assert(!dialog().includes('submitAddAccount()'));
+  await execute('submitAddAccount()');
+  assert.equal(requests.length,15);
+  execute("loginProgressName='sample'");
+  const cancelling=execute('cancelLogin()');
+  reply(15,{ok:true});
+  await cancelling;
+  assert.equal(node('#dlg').style.display,'none');
+  assert.equal(execute('loginProgressName'),'');
   console.log('local controls, pending GET deduplication, immediate dialogs, input preservation, stale response and retry: passed');
 })().catch(e=>{console.error(e);process.exit(1)});
