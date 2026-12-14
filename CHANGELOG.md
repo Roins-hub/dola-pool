@@ -45,8 +45,7 @@
 - **安装更新后的依赖**：`requirements.txt` 新增快代理官方 SDK `kdl==0.2.21`。源码部署升级后请执行 `python -m pip install -r requirements.txt -r deploy-extra-requirements.txt` 并重启服务。
 - **工作模式依赖准备**：使用工作模式或 `DOLA_COOKIE_RUNTIME=cloak` 时，请在服务所用 Python 环境执行 `python -m pip install -r deploy-cloak-requirements.txt` 并运行 `python -c "from cloakbrowser import ensure_binary; print(ensure_binary())"` 准备浏览器内核后重启服务。
 - **保留加密密钥**：快代理订单凭据依赖 `cred.key`（或 `DOLA_CRED_KEY`）加密保存，迁移服务或重装环境时请妥善备份并保留原密钥，否则需重新填写订单凭据。
-- **刷新管理面板**：更新后端并重启服务后请刷新浏览器页面，以确保面板加载最新的分平台登录目录与代理预设配置能力。
-- **独立组件与自动升级边界**：在正式版 `v2.10.0` 合并至 `main` 并发布前，管理界面、任务清理、环境检测与文档等独立组件交付包不会进入主程序 `releases/latest` 自动升级通道。
+- **刷新管理面板**：更新后端并重启服务后请刷新浏览器页面，以确保面板加载最新的分平台登录目录、豆包二维码弹窗与代理预设配置能力。
 
 ### 社区贡献
 
