@@ -57,3 +57,5 @@ dola.env
 /cred.key
 *.key
 debug/
+.handoff/
+HANDOFF.md

@@ -1,5 +1,61 @@
 # 更新日志
 
+## 2.10.0 — 2026-12-14
+
+### 版本概述
+
+本版本围绕核心模块架构重组、分平台账号接入体验升级、动态代理供应商预设及工作模式浏览器依赖稳定性进行了全面更新。基于社区 PR #26 的重构与功能集成，进一步完善了登录取消与关窗自动清理机制、Linux 图形桌面环境检测、管理面板不可用状态提示，以及 Docker 构建上下文与仓库忽略规则的隐私数据隔离保护。
+
+### 新增功能
+
+- **分平台添加账号与豆包扫码登录**：管理面板「添加账号」改为先选择账号平台（Dola / 豆包），再展示对应支持的登录方式。Dola 支持 Google 登录、Apple 登录与 Cookie 导入；豆包默认提供服务主机独立浏览器窗口扫码登录（并保留 Cookie 导入），扫码确认后自动提取登录态、在线验证并入池。
+- **1024Proxy 白名单动态代理预设**：代理管理「标准添加 → 配置预设」新增「1024Proxy 白名单」，支持 TXT 与 JSON 两种返回格式解析，依据链接中的 `time` 参数（1–120 分钟）自动设置 Sticky IP 节点有效期；保存配置仅写入参数，不主动触发提取。
+- **快代理私密代理预设（官方 SDK）**：代理管理新增「快代理 · 私密代理」预设，服务端通过快代理官方 Python SDK（`kdl==0.2.21`）的 `Client.get_dps` 提取节点，支持 Token 与 HMAC-SHA1 两种 API 鉴权及账号密码 / IP 白名单节点鉴权，订单密钥经加密保存且不在列表与报错中暴露。
+- **Linux 图形桌面环境检测**：服务端检测 Linux 运行环境是否存在 `DISPLAY` 或 `WAYLAND_DISPLAY`；未检测到图形桌面时，自动在平台登录目录中标注豆包扫码登录不可用，面板隐藏提交入口并给出明确提示，直接提交请求返回 HTTP 409 且不创建占位任务。
+- **架构与代理使用文档**：新增 `ARCHITECTURE.md`（代码结构与调用链）、`AGENTS.md` / `AGENTS.zh-CN.md` 及 `.tours/architect-dola-pool.tour` 源码导览，并在 `PROXY.md` 补充 1024Proxy 与快代理预设配置及节点池使用说明。
+
+### 功能优化
+
+- **主动取消与关窗自动清理占位记录**：在面板点击「取消登录」或直接关闭豆包扫码浏览器窗口时，自动清理本次临时占位记录与后台任务状态，面板点击取消后自动收起进度弹窗并刷新账号列表；真实失败与超时则继续保留错误原因，便于管理员排查与处理。
+- **不可用登录方式交互与表单保留**：当所选登录方式不可用时展示状态提示并阻止提交；切换平台或登录方式时保留已填写的账号名，异步代理列表回包时对按钮做空值保护。
+- **豆包扫码加载与重试体验**：首页连接中断时在原线路自动重试一次（首个响应总等待上限 15 秒）；进入首页后前 90 秒自动关闭下载提示并重试打开登录框及窄窗口扫码切换入口，同时支持用户在窗口中手动操作。
+- **Docker 构建上下文与仓库隐私隔离加固**：完善 `.dockerignore` 与 `.gitignore`，新增排除 `debug/`、`update/`、`.venv/`、`.browsers/`、`.cache/`、`.pytest_cache/`、`*.key`、`*.bak-*`、服务器专属脚本及本地交接资料目录/文件，并新增自动化回归测试确保敏感资料不会进入镜像。
+
+### 架构调整
+
+- **核心代码重组为 `dola_pool/` 包结构**：将原根目录业务模块按职责整理至 `dola_pool/api/`、`dola_pool/tasks/`、`dola_pool/scheduling/`、`dola_pool/generation/`、`dola_pool/automation/`、`dola_pool/dialogue/`、`dola_pool/media/`、`dola_pool/identity/`、`dola_pool/network/`、`dola_pool/core/` 十个子包；独立诊断探针统一归档至 `scripts/`（通过 `python -m scripts.<模块名>` 运行）。
+- **可扩展登录架构（`dola_pool/identity/login/`）**：将站点定义（`platforms.py`）、策略注册表（`registry.py`）、登录提供方（`providers.py`）、人工交互控制（`interaction.py`）、浏览器窗口生命周期（`runtime.py`）与统一任务编排（`service.py`）解耦，两平台复用 Cookie 导入策略。
+- **接口模型与调度模块细化**：将请求与管理数据模型、解析与参数校验拆入 `dola_pool/api/`，将账号分组、额度计费、并发控制与任务结果组装拆入 `dola_pool/scheduling/` 与 `dola_pool/tasks/`。
+
+### 问题修复
+
+- **修复旧登录任务收尾误删同名新任务的竞态问题**：登录任务结束清理 `tasks`、`jobs` 与 `controls` 时改为按当前任务与记录对象身份严格匹配，避免旧任务结束时误删后续发起的同名账号登录任务。
+- **修复工作模式 CloakBrowser 依赖兼容性与报错误判**：将 `deploy-cloak-requirements.txt` 固定为 `cloakbrowser==0.6.3` 与 `playwright==1.60.0`，解决 Playwright 1.66.0 移除 `playwright._impl._js_handle` 导致的启动失败；报错文案明确区分「未安装 CloakBrowser」与「依赖兼容性导入失败」。
+- **强化跨站点 Cookie 校验与错误脱敏**：导入 Cookie 时严格校验域名与目标平台一致，禁止跨站混用或凭据混传；登录异常与快代理请求错误统一脱敏，防止密码、TOTP、Cookie、Token 或代理链接泄露。
+- **修复模块重组后的文档路径不一致**：同步更新 `AGENTS.md`、`ARCHITECTURE.md`、`README.md`、`README.en.md`、`USAGE.md` 中指向旧根目录模块的路径说明。
+
+### 兼容性说明
+
+- **对外接口与命令行入口兼容**：视频与图片客户接口、Ark 兼容接口、旧版省略 `site` / `login_method` 的添加账号请求、旧版 Apple 登录交互路径（`apple-answer`、`apple-cancel`）均保持兼容；根目录 `server.py`、`config.py`、`add_account.py`、`login.py`、`verify_login.py` 入口保持不变。
+- **内部 Python 导入路径变更**：直接导入项目内部 Python 模块的外部脚本或自定义扩展需迁移至 `dola_pool.<子包>.<模块>`（例如 `from dola_pool.tasks.store import TaskStore`）；原根目录诊断脚本改为 `python -m scripts.<模块名>` 调用。
+- **豆包扫码登录运行环境限制**：豆包扫码依赖服务主机可见图形桌面与 Patchright Chromium；无桌面 Linux 服务器或纯 API Docker 部署请继续使用「Cookie 导入」。检测到显示环境也不代表远程管理员能直接看到宿主机桌面。
+
+### 升级注意事项
+
+- **安装更新后的依赖**：`requirements.txt` 新增快代理官方 SDK `kdl==0.2.21`。源码部署升级后请执行 `python -m pip install -r requirements.txt -r deploy-extra-requirements.txt` 并重启服务。
+- **工作模式依赖准备**：使用工作模式或 `DOLA_COOKIE_RUNTIME=cloak` 时，请在服务所用 Python 环境执行 `python -m pip install -r deploy-cloak-requirements.txt` 并运行 `python -c "from cloakbrowser import ensure_binary; print(ensure_binary())"` 准备浏览器内核后重启服务。
+- **保留加密密钥**：快代理订单凭据依赖 `cred.key`（或 `DOLA_CRED_KEY`）加密保存，迁移服务或重装环境时请妥善备份并保留原密钥，否则需重新填写订单凭据。
+- **刷新管理面板**：更新后端并重启服务后请刷新浏览器页面，以确保面板加载最新的分平台登录目录与代理预设配置能力。
+- **独立组件与自动升级边界**：在正式版 `v2.10.0` 合并至 `main` 并发布前，管理界面、任务清理、环境检测与文档等独立组件交付包不会进入主程序 `releases/latest` 自动升级通道。
+
+### 社区贡献
+
+- **[@MeesuMaes](https://github.com/MeesuMaes)** — [PR #26：重组核心模块，支持豆包扫码登录和动态代理预设，修复工作模式浏览器依赖](https://github.com/Roins-hub/dola-pool/pull/26)
+  - 完成 `dola_pool/` 核心业务包模块化重构及 `scripts/` 诊断脚本归档，并配套编写 `ARCHITECTURE.md` 与源码导览；
+  - 新增分平台可扩展登录架构（`dola_pool/identity/login/`）与豆包官网扫码登录流程及前端分平台表单；
+  - 集成 1024Proxy 白名单预设与快代理私密代理官方 SDK 预设；
+  - 固定工作模式可选依赖版本（`cloakbrowser==0.6.3` + `playwright==1.60.0`）并区分依赖缺失与兼容性失败提示。
+
 ## 2.9.2 — 2026-12-09
 
 ### 新功能

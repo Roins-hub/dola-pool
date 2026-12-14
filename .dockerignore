@@ -1,6 +1,12 @@
-# 不进镜像：版本库、测试、真实数据（账号 / 数据库 / 成片 / 凭据）、本地配置
+# 不进镜像：版本库、测试、真实数据（账号 / 数据库 / 成片 / 凭据）、本地配置、交接与调试资料
 .git
 .github
+.handoff/
+HANDOFF.md
+.venv/
+.browsers/
+.cache/
+.pytest_cache/
 __pycache__/
 *.pyc
 tests/
@@ -9,12 +15,21 @@ accounts/
 downloads/
 refs/
 thumbs/
+debug/
+update/
 *.db
 *.db-*
 dola.env
 .env*
 cookies.txt
 cred.key
+*.key
 creds.json
 *.har
 *.log
+*.bak-*
+run.sh
+service.sh
+healthcheck.sh
+DEPLOY-BT.md
+dl_now.py

@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-`server.py` hosts the FastAPI API and admin endpoints. Root-level Python modules handle account scheduling (`browser_pool.py`), SQLite persistence (`store.py`), configuration (`config.py`), and generation workflows (`pure_api_gen.py`, `doubao_gen.py`, `video_worker_ui.py`). Upstream protocol implementations and JavaScript signing helpers live in `protocol/`.
+`server.py` hosts the FastAPI API and admin endpoints. Core business modules are organized under `dola_pool/` by responsibility (`scheduling/browser_pool.py` for account scheduling, `tasks/store.py` for SQLite persistence, `generation/` for pure API/Doubao/image generation, `automation/` for browser/work-mode execution, `identity/` for account login/credentials, and `network/` for proxies), with `config.py` at the repository root. Upstream protocol implementations and JavaScript signing helpers live in `protocol/`. See `ARCHITECTURE.md` for the full module map.
 
 `web/index.html` contains the static admin UI; `web/docs.html` provides API documentation. Fonts live in `web/fonts/`, images in `assets/`, and browser extension code in `extensions/dola30/`. Automated tests and JavaScript harnesses live in `tests/`. Deployment scripts and container helpers live in `deploy/` and `docker/`.
 
