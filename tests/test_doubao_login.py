@@ -341,3 +341,84 @@ def test_doubao_login_flow_passes_headless_flag(monkeypatch, tmp_path):
     monkeypatch.setenv("DOLA_DOUBAO_QR_HEADLESS", "0")
     asyncio.run(doubao_login.doubao_login_flow("acc_h2", Mock()))
     assert seen == [True, False]
+
+
+def test_doubao_platform_aligns_user_agent_and_timezone():
+    from dola_pool.identity.login.platforms import DOUBAO
+    from protocol.doubao_site import USER_AGENT
+
+    assert DOUBAO.timezone == "Asia/Shanghai"
+    assert DOUBAO.user_agent == USER_AGENT
+    assert "HeadlessChrome" not in (DOUBAO.user_agent or "")
+
+
+def test_login_window_passes_platform_user_agent_and_timezone(monkeypatch):
+    import sys
+    import types
+    from dola_pool.identity.login.platforms import DOUBAO
+    from dola_pool.identity.login.runtime import login_window
+
+    captured = {}
+
+    class FakeBrowser:
+        async def new_context(self, **kwargs):
+            captured["context"] = kwargs
+            return SimpleNamespace()
+
+        async def close(self):
+            captured["closed"] = True
+
+    class FakeChromium:
+        async def launch(self, **kwargs):
+            captured["launch"] = kwargs
+            return FakeBrowser()
+
+    @asynccontextmanager
+    async def fake_pw():
+        yield SimpleNamespace(chromium=FakeChromium())
+
+    fake_mod = types.ModuleType("patchright.async_api")
+    fake_mod.async_playwright = fake_pw
+    monkeypatch.setitem(sys.modules, "patchright.async_api", fake_mod)
+
+    async def scenario():
+        async with login_window(DOUBAO, {"server": "http://127.0.0.1:7890"}, headless=True):
+            pass
+
+    asyncio.run(scenario())
+    assert captured["launch"]["headless"] is True
+    assert captured["context"]["user_agent"] == DOUBAO.user_agent
+    assert captured["context"]["timezone_id"] == "Asia/Shanghai"
+    assert captured["context"]["locale"] == "zh-CN"
+    assert captured["closed"] is True
+
+
+def test_collect_settled_cookies_waits_for_full_doubao_bundle(monkeypatch):
+    from dola_pool.identity import doubao_login
+
+    initial = [{"name": "sessionid", "value": "sid1", "domain": ".doubao.com"}]
+    partial = [
+        {"name": "sessionid", "value": "sid1", "domain": ".doubao.com"},
+        {"name": "s_v_web_id", "value": "verify_abc", "domain": ".doubao.com"},
+        {"name": "unrelated", "value": "x", "domain": ".example.com"},
+    ]
+    complete = [
+        {"name": "sessionid", "value": "sid1", "domain": ".doubao.com"},
+        {"name": "sessionid_ss", "value": "sid1", "domain": ".doubao.com"},
+        {"name": "s_v_web_id", "value": "verify_abc", "domain": ".doubao.com"},
+        {"name": "ttwid", "value": "ttwid1", "domain": ".doubao.com"},
+        {"name": "unrelated", "value": "x", "domain": ".example.com"},
+    ]
+    context = SimpleNamespace(cookies=AsyncMock(side_effect=[partial, complete]))
+    page = SimpleNamespace(wait_for_load_state=AsyncMock())
+    monkeypatch.setattr(doubao_login, "SETTLE_MIN_SECONDS", 0.0)
+    monkeypatch.setattr(doubao_login, "SETTLE_MAX_SECONDS", 2.0)
+    monkeypatch.setattr(doubao_login.asyncio, "sleep", AsyncMock())
+    messages = []
+
+    result = asyncio.run(doubao_login._collect_settled_cookies(context, page, initial, notify=messages.append))
+    names = {c["name"] for c in result}
+    assert {"sessionid", "sessionid_ss", "s_v_web_id", "ttwid"} <= names
+    assert "unrelated" not in names
+    assert page.wait_for_load_state.await_count == 1
+    assert any("同步完整登录态" in m for m in messages)

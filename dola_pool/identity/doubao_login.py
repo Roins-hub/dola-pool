@@ -18,6 +18,9 @@ LOGIN_SECONDS = 300
 OPEN_DIALOG_SECONDS = 90
 FIRST_RESPONSE_SECONDS = 15
 QR_POLL_SECONDS = 2.0
+SETTLE_MIN_SECONDS = 1.5
+SETTLE_MAX_SECONDS = 4.5
+_SETTLE_COOKIES = ("sessionid", "sessionid_ss", "s_v_web_id", "ttwid")
 MAX_QR_BYTES = 512 * 1024
 _INTERRUPTED = ("ERR_EMPTY_RESPONSE", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_RESET",
                 "ERR_NETWORK_CHANGED")
@@ -196,6 +199,51 @@ async def _is_qr_scanned(page) -> bool:
         return False
 
 
+def _is_doubao_cookie(cookie: dict) -> bool:
+    host = str(cookie.get("domain") or "").lower().lstrip(".")
+    return host == "doubao.com" or host.endswith(".doubao.com")
+
+
+async def _read_doubao_cookies(context) -> list[dict]:
+    """优先读取上下文全部 Cookie 并过滤豆包域，回退到首页 URL 范围。"""
+    try:
+        all_cookies = await context.cookies()
+    except TypeError:
+        all_cookies = await context.cookies(DOUBAO_CHAT)
+    filtered = [c for c in all_cookies if isinstance(c, dict) and _is_doubao_cookie(c)]
+    return filtered or [c for c in all_cookies if isinstance(c, dict)]
+
+
+async def _collect_settled_cookies(context, page, initial_cookies: list[dict], notify=None) -> list[dict]:
+    """检测到 sessionid 后等待登录跳转与关键 Cookie（s_v_web_id/ttwid/sessionid_ss）落齐。"""
+    if page is None or not hasattr(page, "wait_for_load_state"):
+        return initial_cookies
+    if notify:
+        notify("已确认登录，正在同步完整登录态")
+    try:
+        await page.wait_for_load_state("domcontentloaded", timeout=3000)
+    except Exception:
+        pass
+    clock = asyncio.get_running_loop().time
+    started = clock()
+    best = initial_cookies
+    while True:
+        try:
+            current = await _read_doubao_cookies(context)
+            if DOUBAO.signed_in(current):
+                best = current
+        except Exception:
+            break
+        elapsed = clock() - started
+        names = {str(c.get("name") or "") for c in best if c.get("value")}
+        if elapsed >= SETTLE_MAX_SECONDS:
+            break
+        if elapsed >= SETTLE_MIN_SECONDS and all(k in names for k in _SETTLE_COOKIES):
+            break
+        await asyncio.sleep(0.5)
+    return best
+
+
 async def _wait_for_login(context, page=None, stage=None, *, on_qr=None, refresh_requested=None):
     clock = asyncio.get_running_loop().time
     started = clock()
@@ -215,7 +263,7 @@ async def _wait_for_login(context, page=None, stage=None, *, on_qr=None, refresh
         # 只使用本次新建的隔离上下文中属于豆包的登录态。
         cookies = await context.cookies(DOUBAO_CHAT)
         if DOUBAO.signed_in(cookies):
-            return cookies
+            return await _collect_settled_cookies(context, page, cookies, notify=notify)
         if refresh_requested and can_inspect and refresh_requested():
             last_qr_digest = b""
             last_qr_check = 0.0

@@ -30,6 +30,8 @@ async def login_window(platform: Platform, proxy, *, profile: Path | None = None
     settings = {"locale": platform.locale}
     if platform.timezone:
         settings["timezone_id"] = platform.timezone
+    if platform.user_agent:
+        settings["user_agent"] = platform.user_agent
     async with async_playwright() as pw:
         if profile is None:
             settings["viewport"] = {"width": 1280, "height": 800}
