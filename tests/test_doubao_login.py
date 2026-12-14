@@ -422,3 +422,63 @@ def test_collect_settled_cookies_waits_for_full_doubao_bundle(monkeypatch):
     assert "unrelated" not in names
     assert page.wait_for_load_state.await_count == 1
     assert any("同步完整登录态" in m for m in messages)
+
+
+def test_normalize_qr_data_url_accepts_raw_and_prefixed_png_only():
+    import base64
+    from dola_pool.identity.doubao_login import _normalize_qr_data_url
+
+    raw_png = b"\x89PNG\r\n\x1a\nfake-qr-bytes"
+    b64 = base64.b64encode(raw_png).decode("ascii")
+    expected = "data:image/png;base64," + b64
+    assert _normalize_qr_data_url(b64) == expected
+    assert _normalize_qr_data_url(expected) == expected
+    assert _normalize_qr_data_url(base64.b64encode(b"not-a-png").decode("ascii")) is None
+    assert _normalize_qr_data_url("javascript:alert(1)") is None
+
+
+def test_network_qr_hook_pushes_official_png_and_scan_status_without_screenshot(monkeypatch):
+    import base64
+    from dola_pool.identity import doubao_login
+
+    raw_png = b"\x89PNG\r\n\x1a\nofficial-qr"
+    b64 = base64.b64encode(raw_png).decode("ascii")
+    listeners = {}
+
+    class FakePage:
+        def on(self, event, cb):
+            listeners[event] = cb
+
+    page = FakePage()
+    qr_state = {}
+    doubao_login._attach_qr_network_hooks(page, qr_state)
+
+    async def scenario():
+        listeners["response"](SimpleNamespace(
+            url="https://accounts.doubao.com/passport/web/get_qrcode/?aid=497858",
+            status=200,
+            json=AsyncMock(return_value={"data": {"qrcode": b64, "token": "t1"}}),
+        ))
+        listeners["response"](SimpleNamespace(
+            url="https://accounts.doubao.com/passport/web/check_qrconnect/?aid=497858",
+            status=200,
+            json=AsyncMock(return_value={"data": {"status": "2"}}),
+        ))
+        await asyncio.sleep(0)
+        assert qr_state["data_url"] == "data:image/png;base64," + b64
+        assert qr_state["status"] == "2"
+
+        cookies = [{"name": "sessionid", "value": "ok", "domain": ".doubao.com"}]
+        context = SimpleNamespace(pages=[page], cookies=AsyncMock(side_effect=[[], cookies]))
+        monkeypatch.setattr(doubao_login, "_try_login_dialog", AsyncMock(return_value=True))
+        monkeypatch.setattr(doubao_login, "_capture_qr_image", AsyncMock(side_effect=AssertionError("不应回退截图")))
+        monkeypatch.setattr(doubao_login.asyncio, "sleep", AsyncMock())
+        qrs, msgs = [], []
+        got = await doubao_login._wait_for_login(
+            context, page, msgs.append, on_qr=qrs.append, qr_state=qr_state
+        )
+        assert got == cookies
+        assert qrs == ["data:image/png;base64," + b64]
+        assert any("已扫码" in m for m in msgs)
+
+    asyncio.run(scenario())

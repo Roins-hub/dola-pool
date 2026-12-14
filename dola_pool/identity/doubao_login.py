@@ -27,6 +27,26 @@ _INTERRUPTED = ("ERR_EMPTY_RESPONSE", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_R
 _EXPIRED_RE = re.compile("二维码已过期|二维码已失效|点击刷新|重新获取")
 _REFRESH_BTN_RE = re.compile("刷新|重新获取|重试")
 _SCANNED_RE = re.compile("扫码成功|请在手机上确认|已扫描")
+_GET_QRCODE_PATH = "/passport/web/get_qrcode"
+_CHECK_QRCODE_PATH = "/passport/web/check_qrconnect"
+
+
+def _normalize_qr_data_url(raw: str) -> str | None:
+    """校验官方 get_qrcode 返回的 Base64 PNG，统一输出 data:image/png;base64,...。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.startswith("data:image/"):
+        if "," not in text:
+            return None
+        text = text.split(",", 1)[1].strip()
+    try:
+        decoded = base64.b64decode(text, validate=True)
+    except Exception:
+        return None
+    if not decoded.startswith(b"\x89PNG\r\n\x1a\n") or len(decoded) > MAX_QR_BYTES:
+        return None
+    return "data:image/png;base64," + base64.b64encode(decoded).decode("ascii")
 
 
 def use_headless() -> bool:
@@ -110,9 +130,9 @@ async def _try_login_dialog(page, *, click_login: bool):
                 button = page.get_by_role("button", name=re.compile(r"^登录(?:\s*[/／]\s*注册)?$")).first
             if not await button.is_visible():
                 return False
-            await button.click(timeout=1500)
-            # 按钮可能先于页面事件绑定出现。点击后要确认弹窗确实可见。
-            await login.wait_for(state="visible", timeout=3000)
+            await button.click(timeout=3000)
+            # 按钮可能先于页面事件绑定出现。点击后要确认弹窗确实可见（慢代理需留足渲染时间）。
+            await login.wait_for(state="visible", timeout=8000)
     except BrowserTimeout:
         return False
 
@@ -122,42 +142,43 @@ async def _try_login_dialog(page, *, click_login: bool):
     if await switch.is_visible() and not await qr.is_visible():
         try:
             # 入口是右上角的三角折页，矩形中心落在下层表单上。
-            box = await switch.bounding_box(timeout=1000)
+            box = await switch.bounding_box(timeout=1500)
             if box:
                 await switch.click(position={"x": box["width"] * 0.8, "y": box["height"] * 0.2},
-                                   timeout=1500)
-                await qr.wait_for(state="visible", timeout=2000)
+                                   timeout=2500)
+                await qr.wait_for(state="visible", timeout=4000)
         except BrowserTimeout:
             pass  # 登录选择框已显示，保留用户手动切换的机会。
     return await login.is_visible() and not await promo.is_visible()
 
 
 async def _capture_qr_image(page) -> bytes | None:
-    """仅截取登录框内的二维码元素，不读取页面其余内容。"""
+    """回退抓取：仅读取 [data-testid="qrcode_image"] 内原始图片 src 或精确截图，绝不误截侧边栏。"""
     login = _login_dialog(page)
     try:
         if not await login.is_visible():
             return None
     except Exception:
         return None
-    candidates = (
-        login.locator('[data-testid="qrcode_image"]:visible').first,
-        login.locator('img[alt*="二维码"]:visible, img[alt*="扫码"]:visible').first,
-        login.locator('img[src^="data:image/"]:visible').first,
-        login.locator('canvas:visible').first,
-    )
-    for target in candidates:
-        try:
-            if not await target.is_visible():
-                continue
-            box = await target.bounding_box(timeout=1000)
-            if not box or box["width"] < 80 or box["height"] < 80:
-                continue
-            raw = await target.screenshot(type="png", timeout=3000)
-            if raw and len(raw) <= MAX_QR_BYTES:
-                return raw
-        except Exception:
-            continue
+    target = login.locator('[data-testid="qrcode_image"]:visible').first
+    try:
+        if not await target.is_visible():
+            return None
+        # 优先直接读取内部 <img src="data:image/png;base64,...">，避免动画/遮罩导致截图模糊。
+        img = target.locator('img[src^="data:image/"]:visible').first
+        if await img.is_visible():
+            src = await img.get_attribute("src", timeout=1000)
+            normalized = _normalize_qr_data_url(src or "")
+            if normalized:
+                return base64.b64decode(normalized.split(",", 1)[1])
+        box = await target.bounding_box(timeout=1000)
+        if not box or box["width"] < 80 or box["height"] < 80:
+            return None
+        raw = await target.screenshot(type="png", timeout=3000)
+        if raw and len(raw) <= MAX_QR_BYTES:
+            return raw
+    except Exception:
+        return None
     return None
 
 
@@ -244,7 +265,43 @@ async def _collect_settled_cookies(context, page, initial_cookies: list[dict], n
     return best
 
 
-async def _wait_for_login(context, page=None, stage=None, *, on_qr=None, refresh_requested=None):
+def _attach_qr_network_hooks(page, qr_state: dict):
+    """直接监听官方 /passport/web/get_qrcode 与 check_qrconnect 响应，获取无损原图二维码与精准扫码状态。"""
+    if page is None or not hasattr(page, "on"):
+        return
+
+    async def handle_response(response):
+        url = getattr(response, "url", "") or ""
+        if _GET_QRCODE_PATH not in url and _CHECK_QRCODE_PATH not in url:
+            return
+        if getattr(response, "status", 0) != 200:
+            return
+        try:
+            payload = await response.json()
+        except Exception:
+            return
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return
+        if _GET_QRCODE_PATH in url:
+            qr_url = _normalize_qr_data_url(str(data.get("qrcode") or ""))
+            if qr_url:
+                qr_state["data_url"] = qr_url
+                qr_state["status"] = "waiting"
+        elif _CHECK_QRCODE_PATH in url:
+            status = str(data.get("status") or "")
+            if status:
+                qr_state["status"] = status
+
+    def on_response(response):
+        url = getattr(response, "url", "") or ""
+        if _GET_QRCODE_PATH in url or _CHECK_QRCODE_PATH in url:
+            asyncio.create_task(handle_response(response))
+
+    page.on("response", on_response)
+
+
+async def _wait_for_login(context, page=None, stage=None, *, on_qr=None, refresh_requested=None, qr_state=None):
     clock = asyncio.get_running_loop().time
     started = clock()
     opened = page is None
@@ -252,6 +309,7 @@ async def _wait_for_login(context, page=None, stage=None, *, on_qr=None, refresh
     last_qr_digest = b""
     last_qr_check = 0.0
     can_inspect = page is not None and hasattr(page, "locator")
+    qr_state = qr_state if qr_state is not None else {}
 
     def notify(message: str):
         nonlocal last_message
@@ -259,12 +317,39 @@ async def _wait_for_login(context, page=None, stage=None, *, on_qr=None, refresh
             stage(message)
             last_message = message
 
+    def push_qr_url(data_url: str):
+        nonlocal last_qr_digest
+        if not on_qr or not data_url:
+            return
+        digest = hashlib.sha256(data_url.encode("ascii", errors="ignore")).digest()
+        if digest != last_qr_digest:
+            last_qr_digest = digest
+            on_qr(data_url)
+            notify("请用豆包或飞书 App 扫描下方二维码并确认登录")
+
     while context.pages:
         # 只使用本次新建的隔离上下文中属于豆包的登录态。
         cookies = await context.cookies(DOUBAO_CHAT)
         if DOUBAO.signed_in(cookies):
             return await _collect_settled_cookies(context, page, cookies, notify=notify)
+        # 优先推送官方 get_qrcode 接口返回的无损原图二维码，无需等待 DOM 截图。
+        if on_qr and qr_state.get("data_url"):
+            push_qr_url(qr_state["data_url"])
+        net_status = qr_state.get("status")
+        if net_status == "2":
+            notify("已扫码，请在豆包或飞书 App 上确认登录")
+        elif net_status == "4":
+            notify("已在手机端取消授权，请点击刷新二维码重试")
+        elif net_status == "5" and can_inspect:
+            qr_state["status"] = ""
+            qr_state["data_url"] = ""
+            last_qr_digest = b""
+            last_qr_check = 0.0
+            notify("二维码已过期，正在自动刷新")
+            await _refresh_qr(page, force=True)
         if refresh_requested and can_inspect and refresh_requested():
+            qr_state["data_url"] = ""
+            qr_state["status"] = ""
             last_qr_digest = b""
             last_qr_check = 0.0
             notify("正在刷新豆包登录二维码")
@@ -277,31 +362,29 @@ async def _wait_for_login(context, page=None, stage=None, *, on_qr=None, refresh
             if elapsed < 12:
                 notify("正在等待豆包页面加载并打开登录选择框")
             elif elapsed < OPEN_DIALOG_SECONDS:
-                notify("登录框尚未出现，正在重试。也可以手动点击豆包页面的「登录」")
+                notify("登录框尚未出现，正在重试。也可以稍候或点击取消重试")
             else:
-                notify("请手动点击豆包页面的「登录」。如页面仍未加载完整，请检查代理或刷新窗口")
+                notify("登录框加载较慢，请检查代理线路或点击取消后重试")
             opened = await _try_login_dialog(page, click_login=elapsed < OPEN_DIALOG_SECONDS)
             if opened and not on_qr:
                 notify("豆包登录框已打开，请在官网窗口扫码确认。若只显示手机号登录，请切换到扫码登录")
         if opened and can_inspect:
             if await _refresh_qr(page, force=False):
+                qr_state["data_url"] = ""
+                qr_state["status"] = ""
                 last_qr_digest = b""
                 last_qr_check = 0.0
                 notify("二维码已过期，正在自动刷新")
-            elif on_qr:
+            elif on_qr and not qr_state.get("data_url"):
                 now = clock()
                 if not last_qr_digest or now - last_qr_check >= QR_POLL_SECONDS:
                     last_qr_check = now
                     png = await _capture_qr_image(page)
                     if png:
-                        digest = hashlib.sha256(png).digest()
-                        if digest != last_qr_digest:
-                            last_qr_digest = digest
-                            on_qr("data:image/png;base64," + base64.b64encode(png).decode("ascii"))
-                            notify("请用豆包或飞书 App 扫描下方二维码并确认登录")
+                        push_qr_url("data:image/png;base64," + base64.b64encode(png).decode("ascii"))
                     elif not last_qr_digest:
                         notify("正在加载豆包登录二维码")
-            if await _is_qr_scanned(page):
+            if net_status != "2" and await _is_qr_scanned(page):
                 notify("已扫码，请在豆包或飞书 App 上确认登录")
         await asyncio.sleep(0.4 if (not opened or (on_qr and not last_qr_digest)) and clock() - started < 12 else 1)
     raise WindowClosed("豆包登录窗口已关闭，未添加账号")
@@ -322,12 +405,22 @@ async def doubao_login_flow(name: str, stage, *, on_qr=None, refresh_requested=N
             pass
         async with login_window(DOUBAO, proxy, **window_kwargs) as context:
             page = await context.new_page()
+            qr_state: dict = {}
+            _attach_qr_network_hooks(page, qr_state)
+            if hasattr(page, "route"):
+                async def _abort_media(route):
+                    if route.request.resource_type == "media":
+                        await route.abort()
+                    else:
+                        await route.continue_()
+                await page.route("**/*", _abort_media)
             failure = "无法加载豆包登录页，请检查服务主机的网络和代理"
             await _open_login(page, stage, via_proxy=bool(proxy))
             failure = "豆包登录窗口通信中断，请重新打开扫码窗口"
             try:
                 return await asyncio.wait_for(
-                    _wait_for_login(context, page, stage, on_qr=on_qr, refresh_requested=refresh_requested),
+                    _wait_for_login(context, page, stage, on_qr=on_qr,
+                                    refresh_requested=refresh_requested, qr_state=qr_state),
                     timeout=LOGIN_SECONDS,
                 )
             except TimeoutError:
