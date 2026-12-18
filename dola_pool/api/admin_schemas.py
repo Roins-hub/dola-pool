@@ -77,6 +77,11 @@ class Work15Patch(BaseModel):
     concurrency: int | None = Field(None, ge=1, le=work_reply.MAX_CONCURRENCY)
 
 
+class ReferenceThumbPatch(BaseModel):
+    """参考图缩略图留存张数：0 = 不存缩略图，上限与参考图上限一致。"""
+    thumb_count: int = Field(..., ge=0, le=30)
+
+
 class ResponderPatch(BaseModel):
     enabled: bool | None = None
     base_url: str | None = None
