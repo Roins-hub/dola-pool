@@ -3678,9 +3678,10 @@ const loginForms={
   },
   cookie:{
     button:'导入账号',
-    fields:()=>`<label>Cookie JSON</label>
-      <textarea id="f_cookies" rows="10" style="width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;font-size:12px;font-family:ui-monospace,Consolas,monospace;margin-top:4px"></textarea>
-      <div class="hint" style="margin-top:6px">请粘贴从${esc(loginPlatforms[addSite].label)}导出的完整 Cookie JSON。</div>
+    fields:()=>`<label>Cookie（JSON 或 Cookie 头均可）</label>
+      <textarea id="f_cookies" rows="10" placeholder="passport_csrf_token=...; sessionid=...; sid_guard=...; ...&#10;或粘贴扩展导出的 Cookie JSON 数组" style="width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;font-size:12px;font-family:ui-monospace,Consolas,monospace;margin-top:4px"></textarea>
+      <div class="hint" style="margin-top:6px">两种都能直接粘：① ${esc(loginPlatforms[addSite].label)} 扩展 / DevTools 导出的 Cookie JSON；② F12 → 网络(Network) → 任一请求的 <b>cookie 请求头</b>整行。<br>自动补站点域名、自动丢弃其它站点 Cookie、自动识别平台。</div>
+      <div class="hint" style="margin-top:4px">必须含 <b>sessionid</b>。浏览器 Console 里的 document.cookie 取不到它（httpOnly），请从网络请求头复制。</div>
       <label style="margin-top:10px;display:flex;align-items:flex-start;gap:6px;color:var(--sub)">
         <input type="checkbox" id="f_skip" style="margin-top:2px;width:auto">
         <span>跳过在线验证，稍后在账号列表点“验证”。</span>
@@ -3724,8 +3725,14 @@ async function submitAddAccount(){
   if('email' in body&&(!body.email||!body.password))return alert('请填写账号和密码');
   if(method.requires_proxy&&!body.proxy_id)return alert('请选择账号代理');
   if('cookies' in body){
-    if(!body.cookies)return alert('请粘贴 Cookie JSON');
-    try{JSON.parse(body.cookies);}catch(e){return alert('Cookie JSON 格式错误');}
+    if(!body.cookies)return alert('请粘贴 Cookie（Cookie JSON 或 Cookie 头都可以）');
+    /* 只有以 [ 或 { 开头的才按 JSON 校验；name=value; ... 这种 Cookie 头交给服务端解析，
+       否则会在这里被 JSON.parse 拦掉，用户永远贴不进去。 */
+    const ck=body.cookies.trim();
+    if(ck[0]==='['||ck[0]==='{'){
+      try{JSON.parse(ck);}
+      catch(e){return alert('Cookie JSON 格式错误：可能没复制完整。也可以改粘 F12 网络里那行 cookie 请求头（name=value; ...）');}
+    }
   }
   const button=q('#dlg .row .btn-p'),epoch=dialogEpoch;
   button.disabled=true;

@@ -3,10 +3,45 @@ import inspect
 import json
 
 from dola_pool.generation import sites
+from dola_pool.identity.cookie_import import parse_cookie_header_text
 from dola_pool.identity.cookie_login import normalize_cookies, validate_cookie_site
 from .models import LoginRequest, LoginResult
 from .platforms import DOLA, DOUBAO
 from .registry import LoginRegistry, Provider
+
+_SESSION_COOKIE = "sessionid"
+
+
+def cookie_payload(req) -> list[dict]:
+    """Cookie 输入统一成 Cookie 列表。两种粘贴格式都接受：
+
+    1. 浏览器扩展/DevTools 导出的 Cookie JSON（数组，或含 cookies 数组的对象）；
+    2. Cookie 头文本 —— 可带 "Cookie: " 前缀，用 ; 分隔，一行一个账号。
+       这种不带域名，按所选平台补 .dola.com / .doubao.com。
+    """
+    text = (req.cookies or "").strip()
+    if not text:
+        raise ValueError("请粘贴 Cookie JSON 或 Cookie 头（name=value; ...）")
+    if text[0] in "[{":
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            # 形似 JSON 但被截断/带杂质时，退回按 Cookie 头解析。
+            pass
+    states = parse_cookie_header_text(text, req.site or DOLA.key)
+    if not states:
+        raise ValueError("Cookie 内容无法识别：请粘贴 Cookie JSON，或 name=value; ... 形式的 Cookie 头")
+    return states[0]["cookies_list"]
+
+
+def _require_session(cookies) -> None:
+    """没有 sessionid 一定不是登录态；提前拦住，避免白等一轮在线验证。"""
+    items = normalize_cookies(cookies)
+    if any(str(c.get("name")) == _SESSION_COOKIE and str(c.get("value") or "").strip() for c in items):
+        return
+    raise ValueError(
+        "Cookie 里没有 sessionid（登录凭证）。浏览器 Console 里 document.cookie 取不到 httpOnly 的 "
+        "sessionid，请在 F12 → 网络(Network) → 点任一 www.doubao.com 请求 → 请求标头里的 cookie 整行复制。")
 
 
 def normalize_request(body: LoginRequest) -> LoginRequest:
@@ -17,7 +52,10 @@ def normalize_request(body: LoginRequest) -> LoginRequest:
     if req.site is None:
         req.site = DOLA.key
         if req.login_method == "cookie" and req.cookies:
-            req.site = sites.site_of_cookies(normalize_cookies(json.loads(req.cookies)))
+            try:
+                req.site = sites.site_of_cookies(normalize_cookies(cookie_payload(req)))
+            except ValueError:
+                req.site = DOLA.key
     return req
 
 
@@ -50,8 +88,10 @@ def _cookie(req):
     if req.password or req.totp:
         raise ValueError("Cookie 导入不能附带密码或 TOTP 密钥")
     if not req.cookies:
-        raise ValueError("请粘贴 Cookie JSON")
-    validate_cookie_site(json.loads(req.cookies), req.site)
+        raise ValueError("请粘贴 Cookie JSON 或 Cookie 头（name=value; ...）")
+    cookies = cookie_payload(req)
+    validate_cookie_site(cookies, req.site)
+    _require_session(cookies)
 
 
 async def google(req, control, actions):
@@ -70,7 +110,7 @@ async def cookie(req, control, actions):
     verify = not req.cookie_skip_verify
     control.stage("导入 Cookie" + (" 并在线验证登录态" if verify else ""), "verifying")
     result = await actions.import_cookies(
-        req.name, json.loads(req.cookies), require_login=verify,
+        req.name, cookie_payload(req), require_login=verify,
         **({"proxy_id": req.proxy_id} if req.proxy_id else {}))
     return LoginResult("cookie", bool(result.get("verified")))
 
