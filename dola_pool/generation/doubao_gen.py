@@ -562,7 +562,13 @@ def _confirm_authorization(dp, session, ctx, headers, conversation_id: str, msgs
 
 
 def nowatermark_url(dp, session, ctx, vid: str) -> tuple[str, float | None]:
-    """官方无水印下载地址（网页「下载」按钮用的同一个接口）。"""
+    """官方无水印下载地址（网页「下载」按钮用的同一个接口）。
+
+    注意：这个接口给的片子照样带「豆包 AI生成」动态漂移水印（download_url 里
+    `lr=video_gen_watermark_dyn`）。真干净的原流要走 doubao_nomark：拿同一个响应里的
+    `video_model.fallback_api`，把 logo_type 改成 unwatermarked 再解密 main_url
+    （2026-12-18 实测，画质也更高）。nomark 失败才退回官方 download_url。
+    """
     data = dp.dola_api_post_json(session, ctx, "/creativity/resource/get_without_watermark",
                                  {"vid": [vid]}, label="get_without_watermark",
                                  referer=f"{dp.BASE}/chat/")
@@ -572,6 +578,15 @@ def nowatermark_url(dp, session, ctx, vid: str) -> tuple[str, float | None]:
         seconds = float(info.get("duration")) if info.get("duration") is not None else None
     except (TypeError, ValueError):
         seconds = None
+    try:
+        from dola_pool.generation import doubao_nomark
+        clean, meta = doubao_nomark.clean_stream_url(info.get("video_model") or {})
+        if clean:
+            log.warning("豆包无水印原流 %s: %sx%s %dbps codec=%s", vid, meta.get("width"),
+                        meta.get("height"), meta.get("bitrate"), meta.get("codec_type"))
+            return clean, seconds
+    except Exception as exc:  # noqa: BLE001
+        log.warning("豆包无水印原流获取失败 %s: %s", vid, redact_error(exc, limit=160))
     return url, seconds
 
 
