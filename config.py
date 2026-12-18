@@ -344,9 +344,10 @@ REFERENCE_FILE_DIR = os.getenv("DOLA_REFERENCE_FILE_DIR", "refs")
 
 # 参考图缩略图目录与规格（面板回看用）。
 # 任务走到终态时原参考图会被清掉（落盘文件删除 / 临时目录 rmtree），所以要另存一份小图，
-# 否则面板里"参考图"永远是空的。默认只存第一张，避免大规模号池把磁盘吃满。
+# 否则面板里"参考图"永远是空的。默认存 8 张（一张 160px 缩略图只有几 KB，
+# 多存几张不会撑爆磁盘）；设成 0 表示不存缩略图。
 THUMB_DIR = os.getenv("DOLA_THUMB_DIR", "thumbs")
-REFERENCE_THUMB_COUNT = int(os.getenv("DOLA_REFERENCE_THUMB_COUNT", "1"))
+REFERENCE_THUMB_COUNT = int(os.getenv("DOLA_REFERENCE_THUMB_COUNT", "8"))
 REFERENCE_THUMB_MAX_PX = int(os.getenv("DOLA_REFERENCE_THUMB_MAX_PX", "160"))
 REFERENCE_THUMB_QUALITY = int(os.getenv("DOLA_REFERENCE_THUMB_QUALITY", "80"))
 # 单次请求参考图总量上限（落盘后的字节数）

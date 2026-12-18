@@ -72,6 +72,7 @@ from dola_pool.api.admin_schemas import (
     ProxyNodesIn,
     ProxyUpdate,
     RecoverBody,
+    ReferenceThumbPatch,
     RenameAccount,
     ResponderPatch,
     RuntimeSettingsPatch,
@@ -1145,6 +1146,7 @@ async def resume_incomplete_tasks():
     open_thread_pool()
     _load_responder()
     work_reply.apply_saved(store.get_setting(WORK_15S_KEY), store.get_setting(WORK_15S_CONCURRENCY_KEY))
+    _apply_reference_thumb_count(store.get_setting(REFERENCE_THUMB_KEY))
     for problem in runtime_settings.apply_saved(store.get_setting(runtime_settings.STORE_KEY)):
         print(f"[startup] 面板运行参数有误，已用默认值：{problem}", flush=True)
     # 15 秒额度锁在号池库里；按任务记录补齐，升级前用过的号不必各撞一次上限
@@ -2064,6 +2066,46 @@ async def admin_work_15s_save(body: Work15Patch, x_admin_key: str | None = Heade
         store.set_setting(WORK_15S_CONCURRENCY_KEY, str(body.concurrency))
         config.WORK_15S_CONCURRENCY = body.concurrency
     return work_reply.settings_view()
+
+
+# 参考图缩略图留存张数：面板「参考图」列回看用。出片后原图会被清理，只靠缩略图回看，
+# 所以多图任务需要按实际张数留存；0 = 不存缩略图。改这里不改 config.py 默认值。
+REFERENCE_THUMB_KEY = "reference_thumb_count"
+REFERENCE_THUMB_MAX = 30          # 与 config.REFERENCE_IMAGE_MAX_COUNT 默认上限保持一致
+
+
+def _apply_reference_thumb_count(raw) -> int:
+    """把面板保存的值套到 config 上（失败就保持当前值），返回实际生效值。"""
+    try:
+        value = max(0, min(REFERENCE_THUMB_MAX, int(str(raw).strip())))
+    except (TypeError, ValueError):
+        return int(getattr(config, "REFERENCE_THUMB_COUNT", 8))
+    config.REFERENCE_THUMB_COUNT = value
+    return value
+
+
+def _reference_settings_view() -> dict:
+    return {
+        "thumb_count": int(getattr(config, "REFERENCE_THUMB_COUNT", 8)),
+        "max_count": int(getattr(config, "REFERENCE_IMAGE_MAX_COUNT", REFERENCE_THUMB_MAX)),
+        "thumb_max_px": int(getattr(config, "REFERENCE_THUMB_MAX_PX", 160)),
+        "thumb_dir": str(getattr(config, "THUMB_DIR", "thumbs")),
+    }
+
+
+@app.get("/api/admin/settings/reference")
+async def admin_reference_settings(x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    return _reference_settings_view()
+
+
+@app.patch("/api/admin/settings/reference")
+async def admin_reference_settings_save(body: ReferenceThumbPatch,
+                                        x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    store.set_setting(REFERENCE_THUMB_KEY, str(body.thumb_count))
+    _apply_reference_thumb_count(body.thumb_count)     # 立即生效，不用重启
+    return _reference_settings_view()
 
 
 def _load_responder() -> dict:

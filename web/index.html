@@ -888,6 +888,7 @@ input[type=checkbox]:active{transform:scale(.88)}
       <button type="button" data-for="setConc" onclick="jumpSetting('setConc')">全局并发</button>
       <button type="button" data-for="setW15" onclick="jumpSetting('setW15')">2.0 的 15 秒</button>
       <button type="button" data-for="setRt" onclick="jumpSetting('setRt')">运行参数</button>
+      <button type="button" data-for="setRef" onclick="jumpSetting('setRef')">参考图缩略图</button>
       <button type="button" data-for="setRp" onclick="jumpSetting('setRp')">AI 代答</button>
       <button type="button" data-for="setUp" onclick="jumpSetting('setUp')">视频超分</button>
       <button type="button" data-for="setStore" onclick="jumpSetting('setStore')">云存储</button>
@@ -1359,6 +1360,7 @@ async function refreshTab(tab){
 /* ---- 设置页 ---- */
 let settingsStale=true;
 const SETTINGS_CARDS=[['setConc',h=>openConcurrencySettings(h)],['setW15',h=>openWork15Settings(h)],['setRt',h=>loadRuntimeCard(h)],
+  ['setRef',h=>openReferenceThumbSettings(h)],
   ['setRp',h=>openResponderSettings(h)],['setUp',h=>openUpscaleSettings(h)],['setStore',h=>openStorageSettings(h)],['setPw',h=>openPassword(h)],['setStress',h=>stressCard(h)]];
 /** 进入设置页时才重画（自动刷新不会覆盖正在填写的内容） */
 async function loadSettings(force){
@@ -1847,6 +1849,42 @@ async function saveWork15Settings(){
     TEST_GEN_DURATIONS['seedance-2.0-fast']=c.v20_durations.filter(d=>d!==30);
     fb.textContent=c.enabled?'已开启，立即生效。测试生成现在可以选 15 秒。':'已关闭，立即生效。';
   }catch(e){if(e.message!=='unauthorized')fb.textContent='保存失败：'+e.message;}
+  finally{btn.disabled=false;}
+}
+
+/* ---- 参考图缩略图：出片后原图会被清理，这里决定面板能回看几张 ---- */
+async function openReferenceThumbSettings(host){
+  showIn(host,`<h2>参考图缩略图</h2><p class="hint">正在读取设置…</p>`);
+  const epoch=viewEpoch(host);
+  try{
+    const c=await api('/api/admin/settings/reference');
+    if(epoch!==viewEpoch(host))return;
+    showIn(host,`<h2>参考图缩略图</h2>
+      <p class="hint">出片结束后原参考图会被清理，面板「任务」列表里的「参考图」列显示的是另存的小缩略图。这里决定一个任务最多留存几张（0 = 不存缩略图）。只影响回看，不影响实际传给豆包的张数。</p>
+      <div class="stat-row"><span>号池最多接收<strong translate="no">${c.max_count}</strong> 张</span><span>缩略图边长<strong translate="no">${c.thumb_max_px}px</strong></span></div>
+      <label for="refThumbCount">每个任务留存几张缩略图（0～${c.max_count}）</label>
+      <input id="refThumbCount" type="number" min="0" max="${c.max_count}" step="1" required value="${c.thumb_count}" aria-describedby="refThumbHint">
+      <p class="hint" id="refThumbHint">建议不小于你常用的参考图张数（比如常用 6 张就填 6 或更大）。一张 ${c.thumb_max_px}px 缩略图只有几 KB，多存几张不会占多少磁盘。保存后立即生效，重启后保留。</p>
+      <p id="refThumbFeedback" class="hint" role="status" aria-live="polite"></p>
+      <div class="row"><button class="btn" onclick="hide('dlg')">关闭</button><button class="btn btn-p" id="saveRefThumb" onclick="saveReferenceThumbSettings()">保存并生效</button></div>`);
+  }catch(e){
+    if(epoch===viewEpoch(host)&&e.message!=='unauthorized')showIn(host,`<h2>参考图缩略图</h2><p role="alert">${esc(e.message)}</p>
+      <div class="row"><button class="btn" onclick="hide('dlg')">关闭</button></div>`);
+  }
+}
+async function saveReferenceThumbSettings(){
+  const fb=q('#refThumbFeedback'),btn=q('#saveRefThumb');if(!btn||btn.disabled)return;
+  const raw=q('#refThumbCount').value.trim();
+  const n=Number(raw);
+  if(raw===''||!Number.isInteger(n)||n<0){
+    if(fb)fb.textContent='请填 0 或正整数（0 = 不存缩略图）。';
+    return;
+  }
+  btn.disabled=true;if(fb)fb.textContent='正在保存…';
+  try{
+    const c=await api('/api/admin/settings/reference',{method:'PATCH',body:{thumb_count:n}});
+    if(fb)fb.textContent=c.thumb_count===0?'已保存：不再留存缩略图。':`已保存：每个任务最多留存 ${c.thumb_count} 张缩略图，立即生效。`;
+  }catch(e){if(fb&&e.message!=='unauthorized')fb.textContent='保存失败：'+e.message;}
   finally{btn.disabled=false;}
 }
 
@@ -3678,9 +3716,10 @@ const loginForms={
   },
   cookie:{
     button:'导入账号',
-    fields:()=>`<label>Cookie JSON</label>
-      <textarea id="f_cookies" rows="10" style="width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;font-size:12px;font-family:ui-monospace,Consolas,monospace;margin-top:4px"></textarea>
-      <div class="hint" style="margin-top:6px">请粘贴从${esc(loginPlatforms[addSite].label)}导出的完整 Cookie JSON。</div>
+    fields:()=>`<label>Cookie（JSON 或 Cookie 头均可）</label>
+      <textarea id="f_cookies" rows="10" placeholder="passport_csrf_token=...; sessionid=...; sid_guard=...; ...&#10;或粘贴扩展导出的 Cookie JSON 数组" style="width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;font-size:12px;font-family:ui-monospace,Consolas,monospace;margin-top:4px"></textarea>
+      <div class="hint" style="margin-top:6px">两种都能直接粘：① ${esc(loginPlatforms[addSite].label)} 扩展 / DevTools 导出的 Cookie JSON；② F12 → 网络(Network) → 任一请求的 <b>cookie 请求头</b>整行。<br>自动补站点域名、自动丢弃其它站点 Cookie、自动识别平台。</div>
+      <div class="hint" style="margin-top:4px">必须含 <b>sessionid</b>。浏览器 Console 里的 document.cookie 取不到它（httpOnly），请从网络请求头复制。</div>
       <label style="margin-top:10px;display:flex;align-items:flex-start;gap:6px;color:var(--sub)">
         <input type="checkbox" id="f_skip" style="margin-top:2px;width:auto">
         <span>跳过在线验证，稍后在账号列表点“验证”。</span>
@@ -3724,8 +3763,14 @@ async function submitAddAccount(){
   if('email' in body&&(!body.email||!body.password))return alert('请填写账号和密码');
   if(method.requires_proxy&&!body.proxy_id)return alert('请选择账号代理');
   if('cookies' in body){
-    if(!body.cookies)return alert('请粘贴 Cookie JSON');
-    try{JSON.parse(body.cookies);}catch(e){return alert('Cookie JSON 格式错误');}
+    if(!body.cookies)return alert('请粘贴 Cookie（Cookie JSON 或 Cookie 头都可以）');
+    /* 只有以 [ 或 { 开头的才按 JSON 校验；name=value; ... 这种 Cookie 头交给服务端解析，
+       否则会在这里被 JSON.parse 拦掉，用户永远贴不进去。 */
+    const ck=body.cookies.trim();
+    if(ck[0]==='['||ck[0]==='{'){
+      try{JSON.parse(ck);}
+      catch(e){return alert('Cookie JSON 格式错误：可能没复制完整。也可以改粘 F12 网络里那行 cookie 请求头（name=value; ...）');}
+    }
   }
   const button=q('#dlg .row .btn-p'),epoch=dialogEpoch;
   button.disabled=true;
@@ -4814,13 +4859,18 @@ async function loadTasks(){
 function refThumbs(t){
   try{const a=JSON.parse(t.reference_thumbs||'[]');return Array.isArray(a)?a:[];}catch(e){return [];}
 }
-/** 参考图缩略图：原图在任务结束时已清理，这里显示的是服务端留存的缩略图。 */
+/** 参考图缩略图：原图在任务结束时已清理，这里显示的是服务端留存的缩略图（支持多张并排）。 */
 function refCell(t){
   const list=refThumbs(t);
   if(!list.length)return '<span class="tiny">无</span>';
-  const url='/thumbs/'+encodeURIComponent(list[0]);
-  return '<img class="thumb" src="'+url+'" title="点击放大" onclick="showThumb(\''+esc(url)+'\')">'
-    +(list.length>1?'<span class="tiny">+'+(list.length-1)+'</span>':'');
+  const max=4, shown=list.slice(0,max);
+  const imgs=shown.map(function(n){
+    const u='/thumbs/'+encodeURIComponent(n);
+    return '<img class="thumb" src="'+u+'" title="点击放大" onclick="showThumb(\''+esc(u)+'\')">';
+  }).join('');
+  const more=list.length>max?('<span class="tiny">+'+(list.length-max)+'</span>'):'';
+  return '<span style="display:inline-flex;gap:2px;align-items:center;vertical-align:middle">'+imgs+more+'</span>'
+    +(list.length>1?('<span class="tiny"> 共 '+list.length+' 张</span>'):'');
 }
 function showThumb(url){q('#thumbImg').src=url;show('thumbModal');}
 

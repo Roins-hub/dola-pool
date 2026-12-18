@@ -90,9 +90,10 @@ def save_reference_thumbnails(paths: list[str], task_id: str) -> list[str]:
     远程图所在临时目录 rmtree），但面板"参考图"要能回看历史任务，所以趁图还在时
     存一份缩略图到 THUMB_DIR，跟随任务保留期一起清。
     """
-    count = max(0, int(getattr(config, "REFERENCE_THUMB_COUNT", 1)))
-    if not paths or count <= 0:
+    count = max(0, int(getattr(config, "REFERENCE_THUMB_COUNT", 8)))
+    if not paths or count <= 0:      # 0 = 不存缩略图（彻底省磁盘），默认存 8 张
         return []
+    count = min(count, len(paths))
     root = Path(config.THUMB_DIR)
     root.mkdir(parents=True, exist_ok=True)
     max_px = max(16, int(getattr(config, "REFERENCE_THUMB_MAX_PX", 160)))
