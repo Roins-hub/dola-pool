@@ -216,3 +216,61 @@ def test_link_delivery_returns_without_downloading(monkeypatch):
     result = _run(fn("acc13", page, page, "c1", 1800, duration=10))
     assert result["delivery"] == "link" and result["video_url"] == link and result["local_path"] == ""
     assert result["video_model"] == VIDEO_MODEL and result["video_size"] == 123
+
+
+def test_doubao_official_link_and_download_fallback(monkeypatch, tmp_path):
+    import config
+    from test_doubao import _FakeDP, _gen
+    from dola_pool.generation import doubao_gen
+    monkeypatch.setattr(config, "VIDEO_DELIVERY", "link")
+    expiry = int(time.time()) + 7200
+    url = f"https://v.example.douyinvod.com/file.mp4?Expires={expiry}"
+    monkeypatch.setattr(doubao_gen, "nowatermark_url", lambda *a: (url, 5.05))
+    probes = []
+
+    def probe(source, *, allow_redirects):
+        probes.append((source, allow_redirects))
+        return {"size": 12345}
+
+    monkeypatch.setattr(video_link, "probe_direct", probe)
+    for bad in ("http://v.douyinvod.com/x", "https://douyinvod.com.invalid/x",
+                "https://v.douyinvod.com/file.mp4", url.replace(str(expiry), "1")):
+        assert video_link.official_source(bad) is None
+    dp = _FakeDP([], vid_after=0)
+    result = _gen(monkeypatch, tmp_path, dp)
+    assert result["delivery"] == "link" and result["video_url"] == url and not dp.downloaded
+    assert not result["unwatermarked"] and result["doubao_download_vid"] == "v0abc"
+    assert probes == [(url, False)]
+    monkeypatch.setattr(video_link, "probe_direct", lambda *a, **k: None)
+    result = _gen(monkeypatch, tmp_path, dp)
+    assert result["local_path"] and dp.downloaded == [url]
+
+
+@pytest.mark.parametrize("restart", [True, False])
+def test_recovered_official_link_and_refresh(tmp_path, monkeypatch, restart):
+    from test_auto_recover import FakePool, _server
+    result = {"local_path": "", "delivery": "link", "video_url": "https://cdn.invalid/old",
+              "video_model": VIDEO_MODEL, "video_size": 1000, "link_expires_at": time.time() - 1,
+              "doubao_download_vid": "v1"}
+    pool = FakePool([result])
+    server = _server(tmp_path, monkeypatch, pool)
+    server.store.update("video_t1", model="doubao-seedance-2.0-fast",
+                        recover_state="watching", recover_until=time.time() + 60)
+    if restart:
+        _run(server._resume_pure_conversation(server.store.get("video_t1")))
+    else:
+        _run(server._recover_loop("video_t1"))
+    row = server.store.get("video_t1")
+    assert row["status"] == "completed" and row["video_url"].endswith("/v/video_t1.mp4")
+    assert row["doubao_download_vid"] == "v1" and len(pool.claimed) == 1 and pool.calls == 1
+    pool.refresh_doubao_download = lambda *a: None
+    assert _run(server._current_video_link(row)) is None
+
+    def refresh(account, vid):
+        assert (account, vid) == ("acc1", "v1")
+        return {"video_url": "https://cdn.invalid/new", "video_size": 1000,
+                "link_expires_at": time.time() + 7200}
+
+    pool.refresh_doubao_download = refresh
+    assert _run(server._current_video_link(row)) == "https://cdn.invalid/new"
+    assert server.store.get("video_t1")["video_link"] == "https://cdn.invalid/new"

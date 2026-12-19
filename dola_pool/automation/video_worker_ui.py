@@ -103,11 +103,40 @@ class CreditInsufficientError(Exception):
     """生成前已知积分不足，不提交视频，换下一个账号。"""
 
 
-REJECTED_NOTE = "710022002 提交被 dola 拒绝，页面随后要退出登录（已拦下）"
+UNCONFIRMED_SUBMISSION_NOTE = "提交结果未确认：页面请求退出登录，但没有取得 Dola 的明确拒绝回执或上游会话 ID。为避免重复生成，已停止自动重试，请先核查账号状态。"
+
+
+def _confirmed_rejection(error: str) -> str:
+    """Convert a parsed completion response into a bounded, explicit rejection."""
+    status = re.fullmatch(r"HTTP (401|403|429)", str(error or ""))
+    if status:
+        code = status.group(1)
+        if code == "401":
+            return "Dola 明确返回 HTTP 401，账号登录认证失效"
+        if code == "403":
+            return "Dola 明确返回 HTTP 403，当前账号或请求被拒绝"
+        return "Dola 明确返回 HTTP 429，请稍后再试"
+    match = re.search(r"dola 返回错误\s+(\d{6,12})(?:[：:]\s*(.*))?$", str(error or ""))
+    if not match:
+        return ""
+    code, detail = match.group(1), (match.group(2) or "").strip()
+    if code == "710022002":
+        return f"Dola 明确返回 710022002（当前服务访问频繁）{('：' + detail[:120]) if detail else ''}"
+    if code in ("710012001", "401"):
+        return f"Dola 明确返回认证错误 {code}，请检查账号登录状态"
+    if code == "403":
+        return "Dola 明确返回 HTTP 403，当前账号或请求被拒绝"
+    if code == "429":
+        return "Dola 明确返回 HTTP 429，请稍后再试"
+    return f"Dola 明确返回拒绝码 {code}{('：' + detail[:120]) if detail else ''}"
 
 
 class SubmitRejectedError(RiskControlError):
-    """发送后 dola 拒绝（710022002），页面随即调退出登录。会话没建成、没扣点，换浏览器重发不会重复出片。"""
+    """Dola 的响应明确包含拒绝码。"""
+
+
+class SubmissionUnconfirmedError(TimeoutError):
+    """请求已发出，但没有上游回执证明受理或拒绝，禁止浏览器或账号自动重试。"""
 
 
 class SendFailedError(RiskControlError):
@@ -1284,7 +1313,7 @@ async def generate_video(account: str, prompt: str, ratio: str = None,
 
     ratio/duration: None = 用 UI 默认（当前默认 10s）。
     异常：RiskControlError（滑块 3 次不过）、CreditError（额度不足）。出片轮询不限时。
-    发送后被 710022002 拒绝时，用 CloakBrowser 再发一次（cloak_retry），开始重发前调 on_retry()。
+    仅在页面没有明确拒绝或确认会话时报告提交结果未确认，不自动改用其他浏览器重发。
     """
     timeout = timeout or config.VIDEO_TIMEOUT
     model_key = model.lower().replace("-", "_")
@@ -1315,22 +1344,9 @@ async def generate_video(account: str, prompt: str, ratio: str = None,
                 return await _submit_and_poll(context, *args)
             finally:
                 await context.close()
-    except SubmitRejectedError as exc:
-        why_not = cloak_retry.unavailable_reason(account, duration)
-        if why_not:
-            print(f"[{account}] 提交被拒，不用 CloakBrowser 重试（{why_not}）", flush=True)
-            raise
-        print(f"[{account}] 提交被拒（{exc}），改用 CloakBrowser 重试一次", flush=True)
-        emit_feedback(on_poll, progress="提交被 dola 拒绝（710022002，未生成、未扣点），改用 CloakBrowser 重试一次")
-        if on_retry:
-            on_retry()
-    try:
-        async with cloak_retry.cloak_context(account, use_extension) as context:
-            result = await _submit_and_poll(context, *args)
     except SubmitRejectedError:
-        raise SubmitRejectedError(f"{REJECTED_NOTE}；CloakBrowser 重试也被拒") from None
-    print(f"[{account}] CloakBrowser 重试成功", flush=True)
-    return result
+        # Never replay a generation request after any explicit upstream rejection.
+        raise
 
 
 async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, model_key,
@@ -1381,14 +1397,28 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
 
         def raise_if_rejected():
             if logouts:
-                print(f"[{account}] 发送后页面要退出登录（{logouts[0]}，已拦下）→ 判为被拒", flush=True)
-                raise SubmitRejectedError(REJECTED_NOTE)
+                explicit = getattr(replies, "last_explicit_error", "") if replies else ""
+                if explicit:
+                    message = _confirmed_rejection(explicit)
+                    if message:
+                        print(f"[{account}] {message[:180]}，退出登录请求已拦下", flush=True)
+                    if getattr(replies, "last_explicit_error_kind", "") == "rejected":
+                        raise SubmitRejectedError(message)
+                    raise SubmissionUnconfirmedError(
+                        f"提交结果未确认：{message or '收到无法归类的上游错误回执'}。"
+                        "为避免重复生成，已停止自动重试。")
+                if replies and getattr(replies, "acknowledged", lambda: False)():
+                    return
+                print(f"[{account}] 提交后页面请求退出登录（{logouts[0]}），没有明确上游拒绝回执", flush=True)
+                raise SubmissionUnconfirmedError(UNCONFIRMED_SUBMISSION_NOTE)
 
         replies = BrowserReplies(page, on_poll)
         replies.start()
         await page.keyboard.press("Enter")
         emit_feedback(on_poll, progress="已发送生成请求，等待上游会话确认")
         print(f"[{account}] UI 已发送: {prompt[:40]}", flush=True)
+        await replies.settle(2.0)
+        raise_if_rejected()
 
         # ---- 滑块求解（最多 3 次）----
         solved_or_absent = False
@@ -1420,6 +1450,8 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
             await page.wait_for_timeout(1000)
             raise_if_rejected()
             if await is_logged_out(page):
+                if getattr(replies, "acknowledged", lambda: False)():
+                    raise SubmissionUnconfirmedError(UNCONFIRMED_SUBMISSION_NOTE)
                 raise LoginExpiredError(
                     f"{account} 登录态失效（发送后页面出现登录入口），请重新登录该账号")
             tail = page.url.rstrip("/").split("/")[-1]
@@ -1429,11 +1461,18 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
         if not conv_id:
             raise_if_rejected()
             await page.screenshot(path="no_conv.png")
+            explicit_raw = getattr(replies, "last_explicit_error", "")
+            explicit = _confirmed_rejection(explicit_raw)
+            if explicit and getattr(replies, "last_explicit_error_kind", "") == "rejected":
+                print(f"[{account}] {explicit[:180]}", flush=True)
+                raise SubmitRejectedError(explicit)
             unsent = await replies.unsent_reason()
             if unsent:
                 print(f"[{account}] 发送后 30s 没有会话，且{unsent} → 判为消息没发出去", flush=True)
                 raise SendFailedError(f"Dola 显示消息发送失败（{unsent}），未提交生成")
-            raise TimeoutError("30s 未拿到 conversation_id")
+            raise SubmissionUnconfirmedError(
+                "提交结果未确认：请求已发出，但 30 秒内没有取得 Dola 会话或明确拒绝回执。"
+                "为避免重复生成，已停止自动重试，请先核查任务记录。")
         print(f"[{account}] conversation_id={conv_id}，轮询出片...", flush=True)
 
         deadline = time.time() + timeout

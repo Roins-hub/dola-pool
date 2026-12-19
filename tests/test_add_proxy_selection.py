@@ -143,6 +143,6 @@ def test_single_cookie_job_passes_proxy_to_import(monkeypatch):
     async def add():
         service = server._login_service()
         await service.start(*service.prepare(server.AccountAdd(name="acc1", cookie_skip_verify=True,
-            cookies='[{"name":"a","value":"x","domain":".dola.com"}]', proxy_id="p1")))
+            cookies='[{"name":"sessionid","value":"x","domain":".dola.com"}]', proxy_id="p1")))
     run(add())
     assert seen == [{"require_login": False, "proxy_id": "p1"}]

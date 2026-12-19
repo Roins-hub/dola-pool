@@ -23,6 +23,26 @@ class VideoGenRequest(BaseModel):
     reference_images: list[str] = Field(default_factory=list)
     # 不传（或 null）= 按 DOLA_DEFAULT_REFERENCE_SOURCE：带参考图默认附加 AI 素材说明，纯文字不附加
     reference_source: Literal["unspecified", "ai_generated"] | None = None
+    # 可选交付策略：download（本地下载）/ link（直链优先，失败回退下载）/ link_only（严格仅直链，仅支持豆包官方直链）
+    delivery_policy: Literal["download", "link", "link_only"] | None = Field(
+        default=None,
+        description="可选交付策略：download（本地下载）/ link（直链优先，失败回退下载）/ link_only（严格仅直链，仅支持豆包官方直链，不落盘、不中继、不转存）。",
+    )
+    # 仅直链模式下是否强制要求官方返回可验证的无水印凭证（默认继承后台/环境变量设置）
+    require_unwatermarked: bool | None = Field(
+        default=None,
+        description="仅直链模式下是否强制要求官方返回可验证的无水印凭证；不传时继承服务设置（豆包默认开启）。",
+    )
+    source_strategy: Literal[
+        "high_bitrate_preferred", "official_download_preferred", "high_bitrate_only", "official_download_only"
+    ] | None = Field(
+        default=None,
+        description="豆包仅直链模式的视频来源策略：high_bitrate_preferred / official_download_preferred / high_bitrate_only / official_download_only。",
+    )
+    allow_source_fallback: bool | None = Field(
+        default=None,
+        description="豆包仅直链优先策略下，首选来源不可用时是否允许回退到同一成片的其他合格官方直链（与仅使用某来源互斥）。",
+    )
     image_url: Any = None
     image: Any = None
     input_image: Any = None
@@ -49,6 +69,17 @@ class TaskResponse(BaseModel):
     # 服务端认出的请求分辨率（720p / 1080p / 2k / 4k；没写或认不出为 null），以及自动超分的说明
     resolution: str | None = None
     upscale_note: str | None = None
+    delivery_policy: str | None = None
+    delivery: str | None = None
+    delivery_status: str | None = None
+    watermark_status: str | None = None
+    watermark_reason: str | None = None
+    source_origin: str | None = None
+    source_strategy: str | None = None
+    allow_source_fallback: bool | None = None
+    source_fallback_used: bool | None = None
+    source_fallback_reason: str | None = None
+    video_bitrate_estimated: bool | None = None
 
 
 class ImageGenRequest(BaseModel):

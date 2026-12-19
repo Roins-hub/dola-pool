@@ -374,6 +374,17 @@ Authorization: Bearer <API_KEY>
 | `failure_code` | 失败错误码（字符串）。上游视频工具明确失败（`status=5`）时为它的非零 `fail_code`；`429` 表示本服务判定号池额度或次数已用完；未知为 `null` |
 | `upstream_error` | 上游诊断信息，只含 `ai_creation_res_code` 与 `ai_creation_tool_list`（每项仅 `status`、`fail_code`、符号型 `failure_reason`），不含凭据、地址或会话 ID；未知为 `null` |
 | `video_url_hd` | 这条视频超分后的高清地址（`/v/<id>-1080p.mp4`，2K / 4K 为 `-2k` / `-4k`）；没有超分时为 `null`。见 [UPSCALE.md](UPSCALE.md) |
+| `delivery_policy` | 任务创建时冻结的交付策略快照：`download` / `link` / `link_only` |
+| `delivery` | 实际交付形态：`download` / `link` / `bucket`（未交付时为 `null`） |
+| `delivery_status` | 交付状态：`delivered` / `downloaded` / `link_unavailable` / `watermark_rejected` / `watermark_unverified` |
+| `watermark_status` | 官方水印校验结果：`unwatermarked` / `watermarked` / `unknown` |
+| `watermark_reason` | 水印状态或拒绝原因说明 |
+| `source_origin` | 视频实际来源标识（如 `doubao_high_bitrate` / `doubao_official_download` / `doubao_work_official`） |
+| `source_strategy` | 豆包 `link_only` 任务创建时冻结的来源策略快照（`high_bitrate_preferred` / `official_download_preferred` / `high_bitrate_only` / `official_download_only`） |
+| `allow_source_fallback` | 任务冻结的来源回退开关（两种 `*_only` 策略固定为 `false`） |
+| `source_fallback_used` | 本次交付是否从首选来源回退到同一成片的其他合格官方直链 |
+| `source_fallback_reason` | 发生来源回退时的脱敏原因说明 |
+| `video_bitrate_estimated` | 码率是否由 `size * 8 / duration` 估算而来（估算时为 `true`，上游直报时为 `false`） |
 
 `failure_code` 与 `upstream_error` 只在失败任务上有值，是排查用的附加信息，不影响生成、确认或重试策略。
 确认参数阶段出现的非零 `ai_creation_res_code`（如 `710082041`）不代表失败；含义未公开的错误码也不要当成风控或额度不足。
@@ -495,6 +506,10 @@ GET /v/<任务ID>.mp4           # 无需鉴权，支持 HEAD
 ```
 
 直链交付时 `video_url` 指向这里，每次访问 302 到刷新后的上游直链；`/v/<任务ID>-1080p.mp4`（或 `-2k` / `-4k`）是超分结果。
+
+- `link` 模式支持 `?relay=1` 在直链无法直连时经账号代理中转。
+- `link_only`（严格仅直链）模式禁止 `?relay=1`（返回 `409`），也禁止下载落盘、自动/手动转存及自动/手动超分；过期刷新失败时返回 `502`，不会静默回退到服务器下载。
+- 客户创建任务（`/v1/videos/generations`、`/v1/videos`、Ark 任务接口）及面板测试生成均支持可选参数 `delivery_policy`（`download` / `link` / `link_only`）、`require_unwatermarked`（布尔值）、`source_strategy`（四种豆包来源策略）与 `allow_source_fallback`（布尔值；与 `*_only` 互斥，传 `true` 返回 `422`）。
 
 ---
 
@@ -805,7 +820,11 @@ Dola 2.0 的 15 秒和两段拼接的 30 秒任务支持浏览器只读取回。
 | `DOLA_PUBLIC_BASE` | `http://127.0.0.1:8000` | `video_url` 的拼接基址，必须是调用方可访问的地址 |
 | `DOLA_API_KEYS` | 空 | 环境变量 Key，逗号分隔；**不受额度限制** |
 | `DOLA_CORS_ORIGINS` | `*` | 允许的跨域来源，逗号分隔 |
-| `DOLA_VIDEO_DELIVERY` | `download` | `download` = 服务端下载后交付 `/videos/…`；`link` = 交付 `/v/<任务ID>.mp4` 直链 |
+| `DOLA_VIDEO_DELIVERY` | `download` | `download` = 服务端下载后交付 `/videos/…`；`link` = 直链优先、失败回退下载；`link_only` = 严格仅直链（仅支持豆包官方直链，禁止下载/中继/转存/超分） |
+| `DOLA_DOUBAO_VIDEO_DELIVERY` | 空 | 豆包专属交付策略覆盖：留空继承 `DOLA_VIDEO_DELIVERY`；支持 `download` / `link` / `link_only`（混合号池推荐全局保持 `download`/`link`，仅豆包设 `link_only`） |
+| `DOLA_DOUBAO_REQUIRE_UNWATERMARKED` | `1` | 豆包 `link_only` 模式是否强制要求官方返回可验证的无水印凭证；`0` 允许交付水印状态为 `unknown` 的官方直链并诚实标注 |
+| `DOLA_DOUBAO_SOURCE_STRATEGY` | `high_bitrate_preferred` | 豆包 `link_only` 视频来源策略：`high_bitrate_preferred` / `official_download_preferred` / `high_bitrate_only` / `official_download_only` |
+| `DOLA_DOUBAO_ALLOW_SOURCE_FALLBACK` | `1` | 豆包优先策略下首选源不可用时是否允许回退同一成片的其他合格官方直链（`*_only` 下固定为 `0`） |
 | `DOLA_TASK_RETENTION_DAYS` | `14` | 任务记录保留天数 |
 
 ### 并发与队列
@@ -850,6 +869,7 @@ Dola 2.0 的 15 秒和两段拼接的 30 秒任务支持浏览器只读取回。
 | 变量 | 默认值 |
 |---|---|
 | `DOLA_REFERENCE_IMAGE_MAX_COUNT` | `30` |
+| `DOLA_REFERENCE_THUMB_COUNT` | `8`，面板保存值优先。0 关闭，最多 30 张且不超过上传上限。仅影响回看。 |
 | `DOLA_REFERENCE_IMAGE_MAX_BYTES` | `20971520`（20 MB） |
 | `DOLA_REFERENCE_DOWNLOAD_TIMEOUT` | `60` |
 | `DOLA_DEFAULT_REFERENCE_SOURCE` | `ai_generated` |

@@ -68,6 +68,8 @@ class BrowserReplies:
         self.page, self.on_poll = page, on_poll
         self.tasks = set()
         self.last_note = ""
+        self.last_explicit_error = ""
+        self.last_explicit_error_kind = ""
         self.callback = self.on_response
         # 每条生成请求（/chat/completion）的结局：pending / streaming / acked / failed。
         # 只有「全部明确失败」才能断定消息没发出去，可以安全换号。
@@ -105,6 +107,11 @@ class BrowserReplies:
             status = getattr(response, "status", 200)
             if status != 200:
                 record.update(state="failed", why=f"HTTP {status}")
+                if status in (401, 403, 429):
+                    self.last_explicit_error = f"HTTP {status}"
+                    self.last_explicit_error_kind = "rejected"
+                elif status >= 500:
+                    record["state"] = "unknown"
             elif record["state"] == "pending":
                 record["state"] = "streaming"
         task = asyncio.create_task(self.read(response))
@@ -127,6 +134,15 @@ class BrowserReplies:
                     record.update(state="acked", why="")
                 elif outcome == "failed" and record["state"] != "acked":
                     record.update(state="failed", why=why)
+                    if why.startswith("dola 返回错误 "):
+                        self.last_explicit_error = why
+                        self.last_explicit_error_kind = "rejected"
+                    elif why.startswith("dola 返回错误 HTTP ") and any(
+                            code in why for code in ("401", "403", "429")):
+                        self.last_explicit_error = why.split("：", 1)[0]
+                        self.last_explicit_error_kind = "rejected"
+                    elif "HTTP 500" in why or "HTTP 502" in why or "HTTP 503" in why:
+                        record["state"] = "unknown"
             note = reply_from_sse(text)[:4000]
             if note and note != self.last_note:
                 self.last_note = note
@@ -151,6 +167,15 @@ class BrowserReplies:
             reasons = list(dict.fromkeys(r["why"] for r in records if r["why"]))
             return "；".join(reasons) or "生成请求失败"
         return None
+
+    async def settle(self, seconds=2.0):
+        """Wait briefly for in-flight completion responses before classifying a logout."""
+        pending = [task for task in self.tasks if not task.done()]
+        if pending:
+            await asyncio.wait(pending, timeout=seconds)
+
+    def acknowledged(self):
+        return any(record["state"] == "acked" for record in self.sends.values())
 
     async def close(self):
         for event, handler in self.listeners:

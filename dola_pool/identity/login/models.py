@@ -33,3 +33,4 @@ class LoginActions:
     bind_proxy: Callable
     get_proxy: Callable
     set_proxy: Callable
+    record_login_environment: Callable | None = None

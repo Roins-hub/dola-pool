@@ -61,12 +61,22 @@ def test_network_failure_means_not_sent():
     assert "ERR_CONNECTION_RESET" in _verdict(setup)
 
 
-def test_http_error_means_not_sent():
+def test_http_5xx_response_is_ambiguous():
     def setup(r):
         req = _request()
         r.on_request(req)
         r.on_response(_response(req, status=500))
-    assert "HTTP 500" in _verdict(setup)
+    assert _verdict(setup) is None
+
+
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_explicit_http_rejection_is_not_classified_as_ambiguous(status):
+    def setup(r):
+        req = _request()
+        r.on_request(req)
+        r.on_response(_response(req, status=status))
+    reason = _verdict(setup)
+    assert reason and f"HTTP {status}" in reason
 
 
 def test_stream_error_without_ack_means_not_sent():

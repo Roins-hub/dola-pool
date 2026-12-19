@@ -10,6 +10,7 @@
 import asyncio
 import base64
 import hashlib
+import inspect
 import json
 import os
 import sys
@@ -26,7 +27,7 @@ import aiohttp
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -64,6 +65,7 @@ from dola_pool.api.admin_schemas import (
     BindProxiesBody,
     ConcurrencySettings,
     CookieExportBody,
+    DeliverySettingsPatch,
     ImportTextBody,
     KeyCreate,
     KeyPatch,
@@ -72,6 +74,7 @@ from dola_pool.api.admin_schemas import (
     ProxyNodesIn,
     ProxyUpdate,
     RecoverBody,
+    ReferenceThumbPatch,
     RenameAccount,
     ResponderPatch,
     RuntimeSettingsPatch,
@@ -133,6 +136,7 @@ from dola_pool.media.references import (
     materialize_data_urls,
     save_reference_thumbnails,
     sweep_stale_references,
+    thumb_file,
     validate_reference_urls,
 )
 from dola_pool.network import proxy_store
@@ -162,7 +166,7 @@ from dola_pool.tasks.store import PendingTaskLimitExceeded, TaskQuotaExceeded, T
 Path(config.DOWNLOAD_DIR).mkdir(parents=True, exist_ok=True)
 Path("web").mkdir(parents=True, exist_ok=True)
 
-APP_VERSION = "2.10.1"
+APP_VERSION = "2.11.0"
 
 # 自带的 Swagger / ReDoc 关掉：/docs 用与管理面板同风格的 web/docs.html
 app = FastAPI(title="dola-pool", version=APP_VERSION, docs_url=None, redoc_url=None)
@@ -189,7 +193,18 @@ pool = BrowserPool(max_concurrency=store.get_global_concurrency(config.MAX_CONCU
 app.mount("/videos", StaticFiles(directory=config.DOWNLOAD_DIR), name="videos")
 # 参考图缩略图（任务结束后唯一能回看的副本）；文件名 = <task_id>_<index>.jpg
 Path(config.THUMB_DIR).mkdir(parents=True, exist_ok=True)
-app.mount("/thumbs", StaticFiles(directory=config.THUMB_DIR), name="thumbs")
+
+
+@app.get("/thumbs/{name}", include_in_schema=False)
+async def reference_thumbnail(name: str, x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    path = thumb_file(name)
+    if not path or path.name != name or path.suffix != ".jpg" or not path.is_file():
+        raise HTTPException(404, "thumbnail not found")
+    return FileResponse(path, media_type="image/jpeg", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })
+
 
 # 后台 jobs（加号/验证），内存态
 JOBS: dict[str, dict] = {}
@@ -398,6 +413,12 @@ async def _run_task(task_id, model, prompt, ratio, duration, reference_images, c
         # 派号用客户请求的方式：execution_mode 会被改成上一个号的实际方式，重启后重新受理不能拿它派号
         execution_mode = task_row.get("requested_mode") or task_row.get("execution_mode") or "auto"
         video_count = int(task_row.get("video_count") or 1)
+        task_delivery_policy = task_row.get("delivery_policy") or None
+        task_require_unwm = (bool(task_row.get("require_unwatermarked"))
+                             if task_delivery_policy else None)
+        task_source_strategy = task_row.get("source_strategy") or None
+        task_allow_fallback = (bool(task_row.get("allow_source_fallback"))
+                               if task_source_strategy else None)
         pair_context = _pair_state(task_row)
         if pair_context.get("pending") or pair_context.get("active"):
             store.update(task_id, status="failed", error="服务中断后正在取回工作模式原会话", finished_at=time.time())
@@ -534,6 +555,15 @@ async def _run_task(task_id, model, prompt, ratio, duration, reference_images, c
             timeout_scope.reschedule(asyncio.get_running_loop().time() + overall_timeout)
         try:
             async with timeout_scope:
+                extra_delivery = {}
+                if task_delivery_policy and _accepts_kwarg(pool.generate_video, "delivery_policy"):
+                    extra_delivery["delivery_policy"] = task_delivery_policy
+                if task_require_unwm is not None and _accepts_kwarg(pool.generate_video, "require_unwatermarked"):
+                    extra_delivery["require_unwatermarked"] = task_require_unwm
+                if task_source_strategy and _accepts_kwarg(pool.generate_video, "source_strategy"):
+                    extra_delivery["source_strategy"] = task_source_strategy
+                if task_allow_fallback is not None and _accepts_kwarg(pool.generate_video, "allow_source_fallback"):
+                    extra_delivery["allow_source_fallback"] = task_allow_fallback
                 result = await pool.generate_video(
                     dispatch_prompt(prompt, (store.get(task_id) or {}).get("prompt_supplement") or "", ratio),
                     ratio, duration, model,
@@ -543,7 +573,7 @@ async def _run_task(task_id, model, prompt, ratio, duration, reference_images, c
                     attempt_timeout=config.TASK_DEADLINE, on_dispatch=on_dispatch,
                     on_attempt_end=on_attempt_end, on_pair_state=on_pair_state, pair_state=pair_context or None,
                     on_wait=lambda note: store.set_queue_note(task_id, note), execution_mode=execution_mode,
-                    video_count=video_count)
+                    video_count=video_count, **extra_delivery)
         except TimeoutError:
             # TimeoutError is also raised by upload/navigation/polling. Preserve that
             # stage-specific error unless THIS outer timeout actually expired.
@@ -556,10 +586,21 @@ async def _run_task(task_id, model, prompt, ratio, duration, reference_images, c
                 f"等待出片超过 {overall_timeout // 60} 分钟仍未完成，任务失败（已尝试账号: {chain}）")
         # ffprobe 是同步子进程，_completion_fields 在线程里跑它；直链交付不下载、不 ffprobe。
         fields = await _completion_fields(task_id, result, duration, ratio)
+        init_row = store.get(task_id) or {"model": model, "duration": duration, "ratio": ratio,
+                                          "delivery_policy": task_delivery_policy}
+        val_err = _delivery_validation_error(init_row, result, fields, check_media=True)
+        now = time.time()
+        if val_err:
+            store.update(task_id, status="failed", queue_note="",
+                         validation_status="failed", validation_error=val_err,
+                         error=failure_text.summarize(val_err),
+                         account=result.get("account"), last_poll_at=now,
+                         finished_at=now, quota_claimed=1, quota_claim_state="completed", **fields)
+            return
         store.update(task_id, status="completed",
-                     queue_note="",
-                     account=result.get("account"), last_poll_at=time.time(),
-                     finished_at=time.time(), **fields)
+                     queue_note="", validation_status="passed", validation_error="",
+                     account=result.get("account"), last_poll_at=now,
+                     finished_at=now, quota_claimed=1, quota_claim_state="completed", **fields)
         if _pair_state(store.get(task_id) or {}).get("pending"):
             _maybe_start_recovery(task_id, TimeoutError("工作模式分段原会话待核对"))
         # 出片目录超限就从旧到新删，避免磁盘被撑满（同样是同步目录遍历）
@@ -574,14 +615,26 @@ async def _run_task(task_id, model, prompt, ratio, duration, reference_images, c
         _requeue_interrupted(task_id)
         raise
     except Exception as e:
+        from dola_pool.dialogue.generation_errors import OfficialDeliveryError
         stop = service_state.interruption(e)
         if stop is not None:
             # 服务正在停止：浏览器先被关掉报的错，按中断处理，不记失败
             _requeue_interrupted(task_id)
             raise stop from e
+        if isinstance(e, OfficialDeliveryError):
+            fields = dict(e.internal_fields())
+            if fields.get("quota_claimed"):
+                fields["quota_claim_state"] = "completed"
+            store.update(task_id, status="failed", queue_note="",
+                         error=failure_text.summarize(str(e)),
+                         **fields,
+                         **upstream_error.failure_fields(e), finished_at=time.time())
+            return
         if getattr(e, "result", None):
             fields = await _completion_fields(task_id, e.result, duration, ratio)
-            store.update(task_id, **fields)
+            val_err = str(e.result.get("validation_error") or e.result.get("duration_error") or str(e))
+            store.update(task_id, quota_claimed=1, quota_claim_state="completed",
+                         validation_status="failed", validation_error=val_err, **fields)
         store.update(task_id, status="failed", error=failure_text.summarize(str(e)),
                      **upstream_error.failure_fields(e), finished_at=time.time())
         try:
@@ -694,27 +747,36 @@ async def _recover_loop(task_id: str) -> None:
             res = None
             if pool.egress_throttle_remaining(account) <= 0:   # 出口被限流时这一轮先不查
                 try:
-                    res = await asyncio.to_thread(pool.fetch_conversation_video, account, conv,
-                        **({"reference_count": len(_task_reference_thumbs(row.get("reference_thumbs"))),
-                            "duration": row.get("duration"), "ratio": row.get("ratio")}
-                           if sites.is_doubao_model(row.get("model")) else {}))
+                    kwargs = ({"reference_count": _reference_count(row),
+                               "duration": row.get("duration"), "ratio": row.get("ratio")}
+                              if sites.is_doubao_model(row.get("model")) else {})
+                    if row.get("delivery_policy"):
+                        kwargs["delivery_policy"] = row["delivery_policy"]
+                        kwargs["require_unwatermarked"] = bool(row.get("require_unwatermarked"))
+                    if row.get("source_strategy") and _accepts_kwarg(pool.fetch_conversation_video, "source_strategy"):
+                        kwargs["source_strategy"] = row["source_strategy"]
+                    if row.get("source_strategy") and _accepts_kwarg(pool.fetch_conversation_video, "allow_source_fallback"):
+                        kwargs["allow_source_fallback"] = bool(row.get("allow_source_fallback"))
+                    if row.get("doubao_download_vid") and _accepts_kwarg(pool.fetch_conversation_video, "expected_vid"):
+                        kwargs["expected_vid"] = row["doubao_download_vid"]
+                    res = await asyncio.to_thread(pool.fetch_conversation_video, account, conv, **kwargs)
                 except Exception as exc:  # noqa: BLE001 - 单次查询失败下一轮再试
+                    from dola_pool.dialogue.generation_errors import OfficialDeliveryError
+                    if isinstance(exc, OfficialDeliveryError):
+                        _finish_official_delivery_failure(task_id, row, exc, stop_watch=True)
+                        return
                     print(f"[recover] {task_id} 查询失败（稍后再试）: {str(exc)[:160]}", flush=True)
-            if res and res.get("local_path"):
-                public_url = f"{config.PUBLIC_BASE}/videos/{Path(res['local_path']).name}"
-                meta = await asyncio.to_thread(metadata.video_metadata, res["local_path"],
-                                               row.get("duration"), row.get("ratio"))
-                try:
-                    pool.claim_recovered(account, row.get("model") or "", row.get("duration"), res)
-                except Exception as exc:  # noqa: BLE001 - 记账失败不影响交付
-                    print(f"[recover] {task_id} 记账失败: {exc}", flush=True)
-                store.update(task_id, status="failed" if res.get("validation_error") else "completed",
-                             video_url=public_url, error=res.get("validation_error") or "",
-                             failure_code=None, upstream_error=None,
-                             recover_state="gave_up" if res.get("validation_error") else "recovered",
-                             recovered_at=time.time(), finished_at=time.time(), **meta)
-                outcome = "成片不符合请求，已保留原片" if res.get("validation_error") else "已自动取回"
-                print(f"[recover] {task_id} {outcome} → {public_url}", flush=True)
+            if res and (res.get("local_path") or res.get("delivery") == "link"):
+                lock = _recover_locks.setdefault(task_id, asyncio.Lock())
+                async with lock:
+                    fresh = store.get(task_id) or row
+                    outcome = await _apply_recovered_delivery(task_id, fresh, res, from_refresh=False,
+                                                              stop_watch_state="gave_up" if res.get("validation_error") else "recovered")
+                if outcome.get("identity_mismatch"):
+                    store.update(task_id, error=failure_text.summarize(outcome["error"]), recover_state="gave_up")
+                    print(f"[recover] {task_id} {outcome['label']}：{outcome['error']}", flush=True)
+                    return
+                print(f"[recover] {task_id} {outcome['label']} → {outcome['video_url']}", flush=True)
                 await asyncio.to_thread(_prune_downloads)
                 return
             if res and res.get("final"):
@@ -843,23 +905,50 @@ async def _recover_work_loop(task_id: str) -> None:
                 continue
             try:
                 async with asyncio.timeout(max(.1, float(row["recover_until"]) - time.time())):
+                    work_kwargs = ({"reference_count": _reference_count(row),
+                                    "ratio": row.get("ratio")}
+                                   if sites.is_doubao_model(row.get("model")) else {})
+                    if row.get("delivery_policy"):
+                        work_kwargs["delivery_policy"] = row["delivery_policy"]
+                        work_kwargs["require_unwatermarked"] = bool(row.get("require_unwatermarked"))
+                    if row.get("source_strategy") and _accepts_kwarg(pool.fetch_work_conversation_video, "source_strategy"):
+                        work_kwargs["source_strategy"] = row["source_strategy"]
+                    if row.get("source_strategy") and _accepts_kwarg(pool.fetch_work_conversation_video, "allow_source_fallback"):
+                        work_kwargs["allow_source_fallback"] = bool(row.get("allow_source_fallback"))
+                    if (not pair and row.get("doubao_download_vid")
+                            and _accepts_kwarg(pool.fetch_work_conversation_video, "expected_vid")):
+                        work_kwargs["expected_vid"] = row["doubao_download_vid"]
                     res = target.get("result") or await pool.fetch_work_conversation_video(
                         account, conv, model=row.get("model") or "seedance-2.0",
                         duration=work_reply.WORK_DURATION if pair else row.get("duration"),
-                        video_count=int(row.get("video_count") or 1),
-                        **({"reference_count": len(_task_reference_thumbs(row.get("reference_thumbs"))),
-                            "ratio": row.get("ratio")}
-                           if sites.is_doubao_model(row.get("model")) else {}))
+                        video_count=int(row.get("video_count") or 1), **work_kwargs)
                 if res.get("local_path") or res.get("video_url"):
                     res.update(account=account, conversation_id=conv, submitted_at=target.get("submitted_at"),
                                execution_mode=row.get("execution_mode") or "auto")
-                    if not target.get("quota_claimed"):
-                        pool.claim_recovered(account, row.get("model") or "", row.get("duration"), res)
-                        _record_work_recovery(task_id, target)
-                        target["quota_claimed"] = True
-                    if res.get("duration_error") or res.get("validation_error"):
-                        fields = await _completion_fields(task_id, res, row.get("duration"), row.get("ratio"))
-                        store.update(task_id, status="failed", recover_state="gave_up", error=res.get("validation_error") or res["duration_error"],
+                    if not pair:
+                        id_err = _identity_mismatch_error(row, res)
+                        if id_err:
+                            store.update(task_id, error=failure_text.summarize(id_err), recover_state="gave_up")
+                            print(f"[recover] {task_id} {id_err}", flush=True)
+                            return
+                    already_claimed = bool(target.get("quota_claimed") or (not pair and row.get("quota_claimed")))
+                    if not already_claimed:
+                        if pair:
+                            pool.claim_recovered(account, row.get("model") or "", row.get("duration"), res)
+                            _record_work_recovery(task_id, target)
+                            target["quota_claimed"] = True
+                        elif _claim_recovered_once(task_id, row, account, res) == "completed":
+                            _record_work_recovery(task_id, target)
+                            target["quota_claimed"] = True
+                    fields = await _completion_fields(task_id, res, row.get("duration"), row.get("ratio")) if not pair else None
+                    val_err = (res.get("validation_error") or res.get("duration_error")
+                               or ("" if pair else _delivery_validation_error(row, res, fields or {})))
+                    if val_err:
+                        if fields is None:
+                            fields = await _completion_fields(task_id, res, row.get("duration"), row.get("ratio"))
+                        store.update(task_id, status="failed", recover_state="gave_up",
+                                     validation_status="failed", validation_error=val_err,
+                                     error=failure_text.summarize(val_err),
                                      failure_code=None, upstream_error=None, finished_at=time.time(), **fields)
                         return
                     if row.get("status") == "completed":
@@ -911,6 +1000,10 @@ async def _recover_work_loop(task_id: str) -> None:
                             (row.get("error") or "") + "；原会话已明确结束：" + (res.get("detail") or "")))
                         return
             except Exception as exc:
+                from dola_pool.dialogue.generation_errors import OfficialDeliveryError
+                if isinstance(exc, OfficialDeliveryError):
+                    _finish_official_delivery_failure(task_id, row, exc, stop_watch=True)
+                    return
                 print(f"[recover] {task_id} 工作模式查询或交付稍后重试：{redact_error(exc)[:160]}", flush=True)
         if pair:
             store.update(task_id, work_pair_state=json.dumps(state, ensure_ascii=False))
@@ -956,32 +1049,37 @@ async def _resume_pure_conversation(row: dict) -> None:
             res = None
             if pool.egress_throttle_remaining(account) <= 0:   # 出口被限流时这一轮先不查
                 try:
-                    res = await asyncio.to_thread(pool.fetch_conversation_video, account, conv,
-                        **({"reference_count": len(_task_reference_thumbs(row.get("reference_thumbs"))),
-                            "duration": row.get("duration"), "ratio": row.get("ratio")}
-                           if sites.is_doubao_model(row.get("model")) else {}))
+                    kwargs = ({"reference_count": _reference_count(row),
+                               "duration": row.get("duration"), "ratio": row.get("ratio")}
+                              if sites.is_doubao_model(row.get("model")) else {})
+                    if row.get("delivery_policy"):
+                        kwargs["delivery_policy"] = row["delivery_policy"]
+                        kwargs["require_unwatermarked"] = bool(row.get("require_unwatermarked"))
+                    if row.get("source_strategy") and _accepts_kwarg(pool.fetch_conversation_video, "source_strategy"):
+                        kwargs["source_strategy"] = row["source_strategy"]
+                    if row.get("source_strategy") and _accepts_kwarg(pool.fetch_conversation_video, "allow_source_fallback"):
+                        kwargs["allow_source_fallback"] = bool(row.get("allow_source_fallback"))
+                    if row.get("doubao_download_vid") and _accepts_kwarg(pool.fetch_conversation_video, "expected_vid"):
+                        kwargs["expected_vid"] = row["doubao_download_vid"]
+                    res = await asyncio.to_thread(pool.fetch_conversation_video, account, conv, **kwargs)
                 except Exception as exc:  # noqa: BLE001 - 单次查询失败下一轮再试
+                    from dola_pool.dialogue.generation_errors import OfficialDeliveryError
+                    if isinstance(exc, OfficialDeliveryError):
+                        _finish_official_delivery_failure(task_id, row, exc, stop_watch=False)
+                        return
                     print(f"[resume] {task_id} 查询失败（稍后再试）: {str(exc)[:160]}", flush=True)
             store.update(task_id, last_poll_at=time.time())   # 心跳：别让看门狗当成卡住
-            if res and res.get("local_path"):
-                meta = await asyncio.to_thread(metadata.video_metadata, res["local_path"], duration,
-                                               row.get("ratio"))
-                try:
-                    pool.claim_recovered(account, row.get("model") or "", duration, res)
-                except Exception as exc:  # noqa: BLE001 - 记账失败不影响交付
-                    print(f"[resume] {task_id} 记账失败: {exc}", flush=True)
-                got = float(meta.get("video_duration") or 0)
-                if not res.get("validation_error") and duration > 15 and got and got < duration * 0.9:
-                    # 30 秒单原会话只出了半截：照实失败（不再补段，免得重启又多扣点）
-                    store.update(task_id, status="failed", queue_note="", finished_at=time.time(),
-                                 error=f"服务重启后取回的原会话成片只有 {got:.1f} 秒，不足 {duration} 秒")
+            if res and (res.get("local_path") or res.get("delivery") == "link"):
+                lock = _recover_locks.setdefault(task_id, asyncio.Lock())
+                async with lock:
+                    fresh = store.get(task_id) or row
+                    outcome = await _apply_recovered_delivery(
+                        task_id, fresh, res, from_refresh=False, is_resume=True, queue_note="")
+                if outcome.get("identity_mismatch"):
+                    store.update(task_id, error=failure_text.summarize(outcome["error"]), queue_note="")
+                    print(f"[resume] {task_id} {outcome['label']}：{outcome['error']}", flush=True)
                     return
-                public_url = f"{config.PUBLIC_BASE}/videos/{Path(res['local_path']).name}"
-                store.update(task_id, status="failed" if res.get("validation_error") else "completed",
-                             video_url=public_url, error=res.get("validation_error") or "",
-                             queue_note="", last_poll_at=time.time(), finished_at=time.time(), **meta)
-                outcome = "成片不符合请求，已保留原片" if res.get("validation_error") else "原会话出片"
-                print(f"[resume] {task_id} {outcome} → {public_url}", flush=True)
+                print(f"[resume] {task_id} {outcome['label']} → {outcome['video_url']}", flush=True)
                 await asyncio.to_thread(_prune_downloads)
                 return
             if res and res.get("final"):
@@ -1100,6 +1198,12 @@ def _task_client(row: dict) -> dict:
     }
 
 
+def _reference_count(row: dict) -> int:
+    # 旧记录可能只剩一部分缩略图，至少保留“此任务有参考图”的判断。
+    return (row.get("reference_count") or len(_task_reference_list(row))
+            or len(_task_reference_thumbs(row.get("reference_thumbs"))))
+
+
 def _task_reference_thumbs(raw) -> list[str]:
     """任务行里的缩略图文件名列表（坏数据当空）。"""
     if not raw:
@@ -1145,6 +1249,11 @@ async def resume_incomplete_tasks():
     open_thread_pool()
     _load_responder()
     work_reply.apply_saved(store.get_setting(WORK_15S_KEY), store.get_setting(WORK_15S_CONCURRENCY_KEY))
+    _apply_reference_thumb_count(store.get_setting(REFERENCE_THUMB_KEY))
+    _apply_delivery_settings(store.get_setting(DELIVERY_SETTINGS_KEY))
+    stale_claims = store.reconcile_stale_quota_claims()
+    if stale_claims:
+        print(f"[startup] 标记 {stale_claims} 条中断中的记账为待对账", flush=True)
     for problem in runtime_settings.apply_saved(store.get_setting(runtime_settings.STORE_KEY)):
         print(f"[startup] 面板运行参数有误，已用默认值：{problem}", flush=True)
     # 15 秒额度锁在号池库里；按任务记录补齐，升级前用过的号不必各撞一次上限
@@ -1410,7 +1519,11 @@ async def create_video(request: Request, authorization: str | None = Header(defa
     _log_request_fields(raw, "openai", resolution, source)
     return await _submit_task(client, req.model, prompt, ratio, duration, refs,
                               reference_source=req.reference_source,
-                              resolution=resolution, size=size, execution_mode=req.execution_mode, video_count=req.video_count)
+                              resolution=resolution, size=size, execution_mode=req.execution_mode,
+                              video_count=req.video_count, delivery_policy=req.delivery_policy,
+                              require_unwatermarked=req.require_unwatermarked,
+                              source_strategy=req.source_strategy,
+                              allow_source_fallback=req.allow_source_fallback)
 
 
 @app.post("/v1/videos", response_model=TaskResponse, status_code=202)
@@ -1421,7 +1534,9 @@ async def create_video_vinted_alias(request: Request,
 
 
 async def _submit_task(client, model, prompt, ratio, duration, reference_images,
-                       reference_source=None, resolution=None, size=None, execution_mode="auto", video_count=1):
+                       reference_source=None, resolution=None, size=None, execution_mode="auto", video_count=1,
+                       delivery_policy=None, require_unwatermarked=None,
+                       source_strategy=None, allow_source_fallback=None):
     """公共受理逻辑：校验模型/时长/账号池 -> 入队 -> 后台跑，返回 TaskResponse。"""
     _check_prompt_encoding(prompt)
     count_error = work_reply.work_count_error(model, duration, execution_mode, video_count)
@@ -1490,6 +1605,21 @@ async def _submit_task(client, model, prompt, ratio, duration, reference_images,
         raise HTTPException(429, "积分不足：所有已开启调度的账号都没有足够积分，请等待额度刷新")
     if not pool.accounts:
         raise HTTPException(503, "no account in pool")
+    try:
+        resolved_opts = video_link.resolve_delivery_options(
+            model, requested_policy=delivery_policy, require_unwatermarked=require_unwatermarked,
+            source_strategy=source_strategy, allow_source_fallback=allow_source_fallback,
+        )
+        resolved_policy = resolved_opts["delivery_policy"]
+        resolved_req_unwm = resolved_opts["require_unwatermarked"]
+        resolved_src_strategy = resolved_opts["source_strategy"]
+        resolved_allow_fb = resolved_opts["allow_source_fallback"]
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    plan = upscale.auto_plan(upscale.load_settings(store), resolution, size)
+    if resolved_policy == "link_only":
+        _validate_link_only_request(model, duration, execution_mode, video_count, plan=plan, resolution=resolution)
+        plan = {**plan, "auto": False, "note": "仅直链模式不支持自动超分" if plan.get("requested") and plan.get("requested") != "720p" else ""}
     task_id = "video_" + uuid.uuid4().hex
     if len(prompt or "") > config.MAX_PROMPT_CHARS:
         raise HTTPException(
@@ -1511,12 +1641,15 @@ async def _submit_task(client, model, prompt, ratio, duration, reference_images,
             prompt_supplement=supplement,
             execution_mode=execution_mode,
             video_count=video_count,
+            delivery_policy=resolved_policy,
+            require_unwatermarked=int(resolved_req_unwm),
+            source_strategy=resolved_src_strategy,
+            allow_source_fallback=int(resolved_allow_fb),
         )
     except TaskQuotaExceeded as exc:
         raise HTTPException(429, str(exc)) from exc
     except PendingTaskLimitExceeded as exc:
         raise HTTPException(429, str(exc)) from exc
-    plan = upscale.auto_plan(upscale.load_settings(store), resolution, size)
     if plan["requested"]:
         fields = {"requested_resolution": plan["requested"]}
         if plan["auto"]:
@@ -1533,6 +1666,7 @@ async def _submit_task(client, model, prompt, ratio, duration, reference_images,
                                    duration=duration),
         resolution=plan["requested"], upscale_note=_upscale_note(plan),
         execution_mode=_task_mode({"model": model, "duration": duration, "execution_mode": execution_mode}),
+        delivery_policy=resolved_policy,
     )
 
 
@@ -1549,6 +1683,320 @@ def _upscale_note(plan_or_row: dict) -> str | None:
     return {"completed": f"已超分到 {plan_or_row.get('upscale_target') or requested}",
             "failed": f"超分失败，交付原片：{plan_or_row.get('upscale_error') or ''}".rstrip("：")}.get(
         state, f"出片后自动超分到 {requested}")
+
+
+DELIVERY_SETTINGS_KEY = "delivery_settings"
+_DELIVERY_FAILED_STATES = ("link_unavailable", "watermark_rejected", "watermark_unverified")
+_recover_locks: dict[str, asyncio.Lock] = {}
+
+
+def _accepts_kwarg(fn, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD or p.name == name for p in sig.parameters.values())
+
+
+def _dimensions_ratio_error(width, height, ratio: str | None) -> str:
+    want = str(ratio or "").strip().lower()
+    if not want or want in ("default", "auto", "adaptive") or ":" not in want:
+        return ""
+    try:
+        rw, rh = want.split(":", 1)
+        expected = float(rw) / float(rh)
+        w, h = float(width or 0), float(height or 0)
+        if w <= 0 or h <= 0:
+            return ""
+        actual = w / h
+        if abs(actual - expected) / max(expected, 1e-6) > 0.12:
+            return f"成片画幅不符（实际 {int(w)}×{int(h)}，请求 {want}）"
+    except (TypeError, ValueError, ZeroDivisionError):
+        return ""
+    return ""
+
+
+def _claim_recovered_once(task_id: str, row: dict, account: str, result: dict | None) -> str:
+    """跨任务库与账号额度库的幂等状态机记账；返回 completed / pending_reconcile / skipped。"""
+    if not account:
+        return "skipped"
+    if not store.begin_quota_claim(task_id):
+        cur = store.get(task_id) or row
+        return cur.get("quota_claim_state") or ("completed" if cur.get("quota_claimed") else "processing")
+    payload = {**(result or {}), "task_id": task_id}
+    try:
+        if _accepts_kwarg(pool.claim_recovered, "task_id"):
+            pool.claim_recovered(account, row.get("model") or "", row.get("duration"), payload, task_id=task_id)
+        else:
+            pool.claim_recovered(account, row.get("model") or "", row.get("duration"), payload)
+        store.complete_quota_claim(task_id)
+        return "completed"
+    except Exception as exc:  # noqa: BLE001 - 保留交付结果，进入待对账状态
+        store.mark_quota_reconcile(task_id, redact_error(exc, limit=240))
+        print(f"[recover] {task_id} 记账失败（待对账）: {exc}", flush=True)
+        return "pending_reconcile"
+
+
+def _delivery_validation_error(row: dict, result: dict, meta: dict, *, from_refresh: bool = False,
+                               is_resume: bool = False, check_media: bool = False) -> str:
+    """统一首次生成、自动恢复、重启续等与手动取回的成片参数校验规则（综合数据库已有证据与新响应）。"""
+    errors: list[str] = []
+    # 1) 保留数据库已确认的结构化校验问题
+    stored_err = str(row.get("validation_error") or "").strip()
+    if stored_err:
+        errors.append(stored_err)
+    if row.get("validation_issues"):
+        try:
+            issues = json.loads(row["validation_issues"])
+            for item in issues if isinstance(issues, list) else ():
+                if isinstance(item, dict) and item.get("message"):
+                    errors.append(str(item["message"]).strip())
+        except (TypeError, ValueError):
+            pass
+    # 2) 新响应携带的校验结果
+    for key in ("validation_error", "duration_error"):
+        val = str(result.get(key) or "").strip()
+        if val:
+            errors.append(val)
+    ref_err = str(result.get("reference_error") or "").strip()
+    if ref_err and not any("参考图未用于生成" in e for e in errors):
+        errors.append(f"参考图未用于生成：{ref_err}")
+    duration = int(row.get("duration") or 0)
+    actual = float(meta.get("video_duration") or result.get("video_duration") or row.get("video_duration") or 0)
+    width = meta.get("video_width") or result.get("video_width") or row.get("video_width")
+    height = meta.get("video_height") or result.get("video_height") or row.get("video_height")
+    if sites.is_doubao_model(row.get("model")) and (check_media or from_refresh or video_link.is_link_only(row.get("delivery_policy"))):
+        from dola_pool.generation import doubao_gen
+        if from_refresh:
+            prev_err = str(row.get("error") or "")
+            if "参考图未用于生成" in prev_err and not any("参考图未用于生成" in e for e in errors):
+                errors.append(prev_err.split("；", 1)[0])
+        if duration and actual and doubao_gen.clip_is_short(actual, duration):
+            msg = f"豆包实际生成 {actual:.1f} 秒（请求 {duration} 秒），已保留成片，未补做"
+            if not any(msg in item for item in errors):
+                errors.append(msg)
+        vm = result.get("video_model") or row.get("video_model") or ""
+        if vm and row.get("ratio") and row.get("ratio") != "default":
+            ratio_err = doubao_gen.video_ratio_error(vm, row.get("ratio"))
+            if ratio_err and not any(ratio_err in item for item in errors):
+                errors.append(ratio_err)
+        dim_err = _dimensions_ratio_error(width, height, row.get("ratio"))
+        if dim_err and not any("画幅" in item for item in errors):
+            errors.append(dim_err)
+    elif is_resume and not errors and duration > 15 and actual and actual < duration * 0.9:
+        errors.append(f"服务重启后取回的原会话成片只有 {actual:.1f} 秒，不足 {duration} 秒")
+    return "; ".join(dict.fromkeys(filter(None, errors)))
+
+
+def _identity_mismatch_error(row: dict, result: dict) -> str:
+    orig_vid = str(row.get("doubao_download_vid") or "").strip()
+    got_vid = str(result.get("doubao_download_vid") or "").strip()
+    if orig_vid and got_vid != orig_vid:
+        return f"取回的视频标识（{got_vid or '空'}）与原任务（{orig_vid}）不一致，已保留原任务，禁止覆盖"
+    orig_conv = str(row.get("conversation_id") or "").strip()
+    got_conv = str(result.get("conversation_id") or "").strip()
+    if orig_conv and got_conv and got_conv != orig_conv:
+        return f"取回的会话标识（{got_conv}）与原任务（{orig_conv}）不一致，已保留原任务，禁止覆盖"
+    return ""
+
+
+async def _apply_recovered_delivery(task_id: str, row: dict, result: dict, *, from_refresh: bool = False,
+                                    is_resume: bool = False, stop_watch_state: str = "recovered",
+                                    queue_note: str | None = None) -> dict:
+    """将已取回的成片/直链统一校验身份、参数、原子记账并落库（不丢弃已有成片、不重提生成）。"""
+    id_err = _identity_mismatch_error(row, result)
+    if id_err:
+        return {"status": "failed", "error": id_err, "video_url": row.get("video_url") or "",
+                "label": "原片身份不一致，已拒绝覆盖", "identity_mismatch": True}
+    account = row.get("account") or result.get("account") or ""
+    meta = await _completion_fields(task_id, result, row.get("duration"), row.get("ratio"))
+    public_url = meta.pop("video_url")
+    err = _delivery_validation_error(row, result, meta, from_refresh=from_refresh, is_resume=is_resume)
+    claim_state = _claim_recovered_once(task_id, row, account, result)
+    now = time.time()
+    fields = {
+        "video_url": public_url,
+        "error": failure_text.summarize(err) if err else "",
+        "last_poll_at": now,
+        "finished_at": now,
+        **meta,
+    }
+    if queue_note is not None:
+        fields["queue_note"] = queue_note
+    if err:
+        fields.update(status="failed", recover_state="gave_up", validation_status="failed",
+                      validation_error=err, failure_code=None, upstream_error=None)
+        label = "成片不符合请求，已保留原片"
+    else:
+        fields.update(status="completed", validation_status="passed", validation_error="",
+                      failure_code=None, upstream_error=None,
+                      recover_state=stop_watch_state, recovered_at=now)
+        label = "原会话出片" if is_resume else "已自动取回"
+    store.update(task_id, **fields)
+    return {"status": fields["status"], "error": fields["error"], "video_url": public_url,
+            "label": label, "quota_claim_state": claim_state}
+
+
+def _apply_delivery_settings(raw) -> dict:
+    try:
+        saved = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
+    except (TypeError, ValueError):
+        saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    if "video_delivery" in saved:
+        try:
+            config.VIDEO_DELIVERY = video_link.normalize_policy(saved["video_delivery"])
+        except ValueError:
+            pass
+    if "doubao_video_delivery" in saved:
+        try:
+            config.DOUBAO_VIDEO_DELIVERY = video_link.normalize_policy(
+                saved["doubao_video_delivery"], allow_empty=True)
+        except ValueError:
+            pass
+    if "doubao_require_unwatermarked" in saved and isinstance(saved["doubao_require_unwatermarked"], bool):
+        config.DOUBAO_REQUIRE_UNWATERMARKED = saved["doubao_require_unwatermarked"]
+    if "doubao_source_strategy" in saved:
+        try:
+            config.DOUBAO_SOURCE_STRATEGY = video_link.normalize_source_strategy(saved["doubao_source_strategy"])
+        except ValueError:
+            pass
+    if "doubao_allow_source_fallback" in saved and isinstance(saved["doubao_allow_source_fallback"], bool):
+        config.DOUBAO_ALLOW_SOURCE_FALLBACK = (
+            False if video_link.is_only_source_strategy(config.DOUBAO_SOURCE_STRATEGY)
+            else saved["doubao_allow_source_fallback"]
+        )
+    elif video_link.is_only_source_strategy(config.DOUBAO_SOURCE_STRATEGY):
+        config.DOUBAO_ALLOW_SOURCE_FALLBACK = False
+    return video_link.delivery_settings_view()
+
+
+def _validate_link_only_request(model: str, duration: int | None, execution_mode: str, video_count: int,
+                                *, plan: dict | None = None, resolution: str | None = None) -> None:
+    if not sites.is_doubao_model(model):
+        raise HTTPException(
+            422, "仅直链模式目前仅支持豆包官方直链来源（Dola 账号请使用 download 或 link 模式）")
+    if int(video_count or 1) > 1:
+        raise HTTPException(422, "仅直链模式不支持多条视频批量交付")
+    if work_reply.uses_work_pair(model, duration, execution_mode):
+        raise HTTPException(422, "仅直链模式不支持 30 秒分段拼接")
+    if plan and plan.get("auto"):
+        raise HTTPException(422, "仅直链模式不支持自动超分")
+    req_res = str(resolution or "").strip().lower()
+    if req_res and req_res != "720p":
+        raise HTTPException(422, f"仅直链模式不支持 {req_res} 转码/超分（请使用原片 720p 直链）")
+
+
+def _finish_official_delivery_failure(task_id: str, row: dict, exc, *, stop_watch: bool) -> None:
+    account = row.get("account") or exc.account
+    claimed_here = False
+    if not exc.quota_claimed and account and not _is_work_task(row):
+        claimed_here = True
+        state = _claim_recovered_once(task_id, row, account, {"doubao_paid": exc.doubao_paid})
+        if state == "completed":
+            exc.quota_claimed = True
+    fields = dict(exc.internal_fields())
+    if claimed_here:
+        fields.pop("quota_claimed", None)
+        fields.pop("quota_claim_state", None)
+    if stop_watch:
+        fields["recover_state"] = "gave_up"
+    store.update(task_id, status="failed", queue_note="",
+                 error=failure_text.summarize(str(exc)),
+                 **upstream_error.failure_fields(exc), finished_at=time.time(), **fields)
+
+
+def _watermark_ok_for_access(row: dict) -> bool:
+    wm = str(row.get("watermark_status") or "").strip().lower()
+    if wm == "watermarked":
+        return False
+    if row.get("require_unwatermarked") and wm != "unwatermarked":
+        return False
+    return True
+
+
+def _can_admin_preview(row: dict) -> bool:
+    """管理员预览已保留但参数不符的原片：必须已交付、有链接且通过水印要求。"""
+    return bool(
+        row.get("status") == "failed"
+        and row.get("delivery_status") == "delivered"
+        and row.get("video_link")
+        and _watermark_ok_for_access(row)
+    )
+
+
+def _can_recover_delivery(row: dict) -> bool:
+    if not (row.get("status") == "failed"
+            and video_link.is_link_only(row.get("delivery_policy"))
+            and row.get("account")
+            and row.get("delivery_status") in _DELIVERY_FAILED_STATES):
+        return False
+    account = row["account"]
+    has_vid = bool(row.get("doubao_download_vid"))
+    has_conv = bool(row.get("conversation_id"))
+    if not (has_vid or has_conv):
+        return False
+    try:
+        is_doubao = pool.site_of(account) == sites.DOUBAO
+    except Exception:
+        is_doubao = sites.is_doubao_model(row.get("model"))
+    if not is_doubao:
+        return False
+    if _is_work_task(row):
+        return has_conv
+    if has_vid:
+        return True
+    try:
+        return bool(pool.is_pure_account(account))
+    except Exception:
+        return False
+
+
+def _sanitize_task_public(item: dict) -> dict:
+    item["has_official_vid"] = bool(item.get("doubao_download_vid"))
+    item["link_expires_at"] = item.get("video_link_expires_at")
+    item["can_recover_delivery"] = _can_recover_delivery(item)
+    item["can_admin_preview"] = _can_admin_preview(item)
+    item["quota_claim_state"] = item.get("quota_claim_state") or ("completed" if item.get("quota_claimed") else "unclaimed")
+    for secret in ("video_link", "doubao_download_vid", "video_model", "upscale_job", "reference_images"):
+        item.pop(secret, None)
+    return item
+
+
+def _sanitize_test_job(job: dict) -> dict:
+    out = dict(job)
+    res = out.get("result")
+    if isinstance(res, dict):
+        clean = dict(res)
+        for secret in ("video_link", "doubao_download_vid", "video_model", "download_url"):
+            clean.pop(secret, None)
+        vurl = str(clean.get("video_url") or "")
+        if vurl and "/v/" not in vurl and "/videos/" not in vurl:
+            clean["video_url"] = ""
+        out["result"] = clean
+    return out
+
+
+async def _current_video_link(row: dict) -> str | None:
+    if row.get("doubao_download_vid"):
+        if video_link.is_link_only(row.get("delivery_policy")):
+            def refresh_strict(account: str, vid: str):
+                extra = {}
+                if row.get("source_strategy") and _accepts_kwarg(pool.refresh_doubao_download, "source_strategy"):
+                    extra["source_strategy"] = row["source_strategy"]
+                if row.get("source_strategy") and _accepts_kwarg(pool.refresh_doubao_download, "allow_source_fallback"):
+                    extra["allow_source_fallback"] = bool(row.get("allow_source_fallback"))
+                if row.get("video_model") and _accepts_kwarg(pool.refresh_doubao_download, "video_model"):
+                    extra["video_model"] = row["video_model"]
+                src_kind = video_link.source_origin_kind(row.get("source_origin"))
+                if src_kind and _accepts_kwarg(pool.refresh_doubao_download, "expected_source_kind"):
+                    extra["expected_source_kind"] = src_kind
+                return pool.refresh_doubao_download(
+                    account, vid, require_unwatermarked=bool(row.get("require_unwatermarked")), strict=True, **extra)
+            return await video_link.current_link(row, store, refresh_official=refresh_strict)
+        return await video_link.current_link(row, store, refresh_official=pool.refresh_doubao_download)
+    return await video_link.current_link(row, store)
 
 
 async def _relay_video_link(row: dict, link: str, request: Request):
@@ -1594,30 +2042,174 @@ async def _relay_video_link(row: dict, link: str, request: Request):
     return StreamingResponse(stream(), status_code=upstream.status, headers=response_headers)
 
 
+_PREVIEW_TOKEN_TTL = 120
+_PREVIEW_TOKENS: dict[str, dict] = {}
+
+
+def _prune_preview_tokens(now: float | None = None) -> None:
+    ts = now if now is not None else time.time()
+    expired = [k for k, v in _PREVIEW_TOKENS.items() if float(v.get("expires_at") or 0) <= ts]
+    for k in expired:
+        _PREVIEW_TOKENS.pop(k, None)
+
+
+def _issue_preview_token(task_id: str) -> dict:
+    now = time.time()
+    _prune_preview_tokens(now)
+    raw = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    expires_at = now + _PREVIEW_TOKEN_TTL
+    _PREVIEW_TOKENS[digest] = {
+        "task_id": task_id,
+        "expires_at": expires_at,
+        "scope": "preview",
+    }
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "preview_url": f"/preview/{raw}.mp4",
+        "expires_at": expires_at,
+        "expires_in": _PREVIEW_TOKEN_TTL,
+    }
+
+
+def _verify_preview_token(raw_token: str | None, expected_task_id: str | None = None) -> str | None:
+    tok = str(raw_token or "").strip()
+    if not tok:
+        return None
+    now = time.time()
+    _prune_preview_tokens(now)
+    digest = hashlib.sha256(tok.encode("utf-8")).hexdigest()
+    entry = _PREVIEW_TOKENS.get(digest)
+    if not entry or entry.get("scope") != "preview" or float(entry.get("expires_at") or 0) <= now:
+        return None
+    tid = str(entry.get("task_id") or "")
+    if not tid or (expected_task_id is not None and tid != expected_task_id):
+        return None
+    return tid
+
+
 # HEAD 也要接：不少客户端 / 播放器先 HEAD 探链接，只注册 GET 时 HEAD 会落到静态目录变成 404
 @app.api_route("/v/{name}", methods=["GET", "HEAD"])
-async def video_short_link(name: str, request: Request, relay: bool = False):
+async def video_short_link(name: str, request: Request, relay: bool = False,
+                           preview_token: str | None = None,
+                           x_admin_key: str | None = Header(default=None),
+                           authorization: str | None = Header(default=None)):
     """Serve a fresh CDN redirect, or relay media through the account proxy when requested.
 
     Public like /videos/<file>: the unguessable task id is the capability.
     `<task>-1080p.mp4`（或 -2k / -4k）是超分结果。
+    参数不符但已保留且通过水印校验的原片仅允许凭短时单任务 preview_token 访问，
+    禁止携带 X-Admin-Key 直接跳转外部 CDN。
     """
     task_id = name[:-4] if name.endswith(".mp4") else name
     hd = _UPSCALE_NAME.match(task_id)
     if hd:
+        if x_admin_key or authorization:
+            raise HTTPException(
+                403,
+                "禁止携带管理凭据或 Authorization 请求头直接跳转外部媒体地址",
+            )
         return _upscaled_video(hd["id"], hd["target"])
     row = store.get(task_id)
     if row and row.get("status") == "completed" and row.get("storage_url"):
+        if x_admin_key or authorization:
+            raise HTTPException(
+                403,
+                "禁止携带管理凭据或 Authorization 请求头直接跳转外部对象存储地址",
+            )
         return RedirectResponse(row["storage_url"], status_code=302,
-                                headers={"Cache-Control": "public, max-age=3600"})
-    if not row or row.get("status") != "completed" or not row.get("video_link"):
+                                headers={"Cache-Control": "public, max-age=3600",
+                                         "Referrer-Policy": "no-referrer"})
+    retained = bool(row and _can_admin_preview(row))
+    if retained:
+        if x_admin_key or authorization:
+            raise HTTPException(
+                403,
+                "禁止携带管理凭据直接跳转外部 CDN，请先调用 POST /api/admin/tasks/{task_id}/preview-token 获取短时预览地址",
+            )
+        if not _verify_preview_token(preview_token, expected_task_id=task_id):
+            raise HTTPException(403, "成片参数不符，仅允许凭有效的短时预览授权访问保留的原片")
+    elif not row or row.get("status") != "completed" or not row.get("video_link"):
         raise HTTPException(404, "video not found")
-    link = await video_link.current_link(row, store)
+    elif x_admin_key or authorization:
+        raise HTTPException(
+            403,
+            "禁止携带管理凭据或 Authorization 请求头直接跳转外部 CDN，请无凭据访问短链或先调用 preview-token 接口",
+        )
+    if relay and video_link.is_link_only(row.get("delivery_policy")):
+        raise HTTPException(409, "仅直链任务禁止通过服务器中继播放")
+    link = await _current_video_link(row)
     if not link:
         raise HTTPException(502, "upstream video link unavailable")
     if relay:
         return await _relay_video_link(row, link, request)
-    return RedirectResponse(link, status_code=302, headers={"Cache-Control": "private, max-age=60"})
+    headers = {
+        "Cache-Control": "private, no-store" if retained else "private, max-age=60",
+        "Referrer-Policy": "no-referrer",
+    }
+    if retained:
+        headers["X-Content-Type-Options"] = "nosniff"
+    return RedirectResponse(link, status_code=302, headers=headers)
+
+
+@app.post("/api/admin/tasks/{task_id}/preview-token")
+async def admin_task_preview_token(task_id: str, x_admin_key: str | None = Header(default=None)):
+    """签发短时、单任务、仅预览用途的无凭据能力地址（不向外部 CDN 转发管理密钥）。"""
+    _admin_auth(x_admin_key)
+    row = store.get(task_id)
+    if not row or not (row.get("status") == "completed" or _can_admin_preview(row)):
+        raise HTTPException(404, "video not found")
+    if not row.get("video_link"):
+        raise HTTPException(404, "video link not available")
+    return JSONResponse(
+        content=_issue_preview_token(task_id),
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
+@app.api_route("/api/admin/tasks/{task_id}/preview", methods=["GET", "HEAD"])
+async def admin_task_preview(task_id: str, x_admin_key: str | None = Header(default=None)):
+    """返回短时预览授权 JSON（不再携管理凭据直接 302 跳转外部 CDN）。"""
+    _admin_auth(x_admin_key)
+    row = store.get(task_id)
+    if not row or not (row.get("status") == "completed" or _can_admin_preview(row)):
+        raise HTTPException(404, "video not found")
+    if not row.get("video_link"):
+        raise HTTPException(404, "video link not available")
+    return JSONResponse(
+        content=_issue_preview_token(task_id),
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
+@app.api_route("/preview/{name}", methods=["GET", "HEAD"])
+async def preview_short_link(name: str, relay: bool = False,
+                             x_admin_key: str | None = Header(default=None),
+                             authorization: str | None = Header(default=None)):
+    """凭短时单任务 preview_token 302 跳转外部 CDN，严禁携带任何管理/认证请求头。"""
+    if x_admin_key or authorization:
+        raise HTTPException(403, "预览地址禁止携带管理凭据或 Authorization 请求头")
+    raw_token = name[:-4] if name.endswith(".mp4") else name
+    task_id = _verify_preview_token(raw_token)
+    if not task_id:
+        raise HTTPException(403, "预览授权无效或已过期")
+    row = store.get(task_id)
+    if not row or not (row.get("status") == "completed" or _can_admin_preview(row)) or not row.get("video_link"):
+        raise HTTPException(404, "video not found")
+    if relay and video_link.is_link_only(row.get("delivery_policy")):
+        raise HTTPException(409, "仅直链任务禁止通过服务器中继播放")
+    link = await _current_video_link(row)
+    if not link:
+        raise HTTPException(502, "upstream video link unavailable")
+    return RedirectResponse(
+        link, status_code=302,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 # ---------------------------------------------------------------- 面板一键更新（updater.py）
@@ -1761,7 +2353,8 @@ def _upscaled_video(task_id: str, target: str):
             return FileResponse(path, media_type="video/mp4")
     if row.get("upscale_url"):
         return RedirectResponse(row["upscale_url"], status_code=302,
-                                headers={"Cache-Control": "private, max-age=60"})
+                                headers={"Cache-Control": "private, max-age=60",
+                                         "Referrer-Policy": "no-referrer"})
     raise HTTPException(410, "upscaled video removed")
 
 
@@ -1770,7 +2363,7 @@ async def _upscale_source(row: dict) -> str:
     if row.get("storage_url"):
         return row["storage_url"]
     if row.get("video_link"):
-        link = await video_link.current_link(row, store)
+        link = await _current_video_link(row)
         if link:
             return link
         raise upscale.UpscaleError("上游直链已失效且无法续签，拿不到原片")
@@ -1793,6 +2386,8 @@ async def _run_upscale(task_id: str) -> None:
             row = store.get(task_id)
             if not row or row.get("upscale_status") not in ("queued", "processing"):
                 return
+            if video_link.is_link_only(row.get("delivery_policy")):
+                raise upscale.UpscaleError("仅直链任务禁止超分转存")
             settings = upscale.load_settings(store)
             job = json.loads(row.get("upscale_job") or "null")
             if not job:
@@ -1926,6 +2521,8 @@ async def _transfer_to_storage(task_id: str) -> dict:
             row = store.get(task_id)
             if not row or row.get("status") != "completed" or not row.get("video_url"):
                 raise object_storage.StorageError("任务没有可转存的视频")
+            if video_link.is_link_only(row.get("delivery_policy")):
+                raise object_storage.StorageError("仅直链任务禁止下载到服务器进行转存")
             if row.get("storage_key"):
                 return row
             settings = object_storage.load_settings(store)
@@ -1934,7 +2531,7 @@ async def _transfer_to_storage(task_id: str) -> dict:
                 raise object_storage.StorageError(f"云存储没有配置好：{problem}")
             local = None
             if row.get("video_link"):
-                link = await video_link.current_link(row, store)
+                link = await _current_video_link(row)
                 if not link:
                     raise object_storage.StorageError("上游直链已失效且无法续签，取不到原片")
                 tmp = Path(config.DOWNLOAD_DIR) / f".storage-{task_id}.part"
@@ -1998,8 +2595,14 @@ async def _stored_video_fallback(request: Request, exc: StarletteHTTPException):
     if exc.status_code == 404 and name and "/" not in name:
         row = await asyncio.to_thread(store.stored_by_video_file, name)
         if row:
+            if request.headers.get("x-admin-key") or request.headers.get("authorization"):
+                return JSONResponse(
+                    {"detail": "禁止携带管理凭据或 Authorization 请求头直接跳转外部对象存储地址"},
+                    status_code=403,
+                )
             return RedirectResponse(row["storage_url"], status_code=302,
-                                    headers={"Cache-Control": "public, max-age=3600"})
+                                    headers={"Cache-Control": "public, max-age=3600",
+                                             "Referrer-Policy": "no-referrer"})
     return await http_exception_handler(request, exc)
 
 
@@ -2064,6 +2667,112 @@ async def admin_work_15s_save(body: Work15Patch, x_admin_key: str | None = Heade
         store.set_setting(WORK_15S_CONCURRENCY_KEY, str(body.concurrency))
         config.WORK_15S_CONCURRENCY = body.concurrency
     return work_reply.settings_view()
+
+
+# 参考图缩略图留存张数：面板「参考图」列回看用。出片后原图会被清理，只靠缩略图回看，
+# 所以多图任务需要按实际张数留存；0 = 不存缩略图。改这里不改 config.py 默认值。
+REFERENCE_THUMB_KEY = "reference_thumb_count"
+
+
+def _apply_reference_thumb_count(raw) -> int:
+    """把面板保存的值套到 config 上（失败就保持当前值），返回实际生效值。"""
+    try:
+        value = max(0, min(config.REFERENCE_THUMB_MAX, int(str(raw).strip())))
+    except (TypeError, ValueError):
+        return config.REFERENCE_THUMB_COUNT
+    config.REFERENCE_THUMB_COUNT = value
+    return value
+
+
+def _reference_settings_view() -> dict:
+    return {
+        "thumb_count": config.REFERENCE_THUMB_COUNT,
+        "max_count": config.REFERENCE_THUMB_MAX,
+        "thumb_max_px": int(getattr(config, "REFERENCE_THUMB_MAX_PX", 160)),
+    }
+
+
+@app.get("/api/admin/settings/reference")
+async def admin_reference_settings(x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    return _reference_settings_view()
+
+
+@app.patch("/api/admin/settings/reference")
+async def admin_reference_settings_save(body: ReferenceThumbPatch,
+                                        x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    store.set_setting(REFERENCE_THUMB_KEY, str(body.thumb_count))
+    _apply_reference_thumb_count(body.thumb_count)     # 立即生效，不用重启
+    return _reference_settings_view()
+
+
+def _delivery_settings_payload() -> dict:
+    view = video_link.delivery_settings_view()
+    has_dola = has_doubao = False
+    for name in pool.accounts:
+        try:
+            site = pool.site_of(name)
+        except Exception:
+            continue
+        if site == sites.DOUBAO:
+            has_doubao = True
+        else:
+            has_dola = True
+    warnings = []
+    if has_dola and view["effective_dola_delivery"] == "link_only":
+        warnings.append("当前号池包含 Dola 账号，全局 link_only 会导致 Dola 请求返回 422；请将全局保持为 download 或 link，仅将豆包设为 link_only")
+    return {
+        **view,
+        "has_dola_accounts": has_dola,
+        "has_doubao_accounts": has_doubao,
+        "mixed_pool": has_dola and has_doubao,
+        "warnings": warnings,
+    }
+
+
+@app.get("/api/admin/settings/delivery")
+async def admin_delivery_settings(x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    return _delivery_settings_payload()
+
+
+@app.patch("/api/admin/settings/delivery")
+async def admin_delivery_settings_save(body: DeliverySettingsPatch,
+                                       x_admin_key: str | None = Header(default=None)):
+    _admin_auth(x_admin_key)
+    payload = body.model_dump(exclude_unset=True)
+    current = video_link.delivery_settings_view()
+    merged = {
+        "video_delivery": payload.get("video_delivery", current["video_delivery"]),
+        "doubao_video_delivery": payload.get("doubao_video_delivery", current["doubao_video_delivery"]),
+        "doubao_require_unwatermarked": payload.get(
+            "doubao_require_unwatermarked", current["doubao_require_unwatermarked"]),
+        "doubao_source_strategy": payload.get("doubao_source_strategy", current["doubao_source_strategy"]),
+        "doubao_allow_source_fallback": payload.get(
+            "doubao_allow_source_fallback", current["doubao_allow_source_fallback"]),
+    }
+    try:
+        norm_strat, norm_fb = video_link.normalize_source_options(
+            merged["doubao_source_strategy"],
+            merged["doubao_allow_source_fallback"],
+            strict_mutex=("doubao_allow_source_fallback" in payload and payload["doubao_allow_source_fallback"] is True),
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    merged["doubao_source_strategy"] = norm_strat
+    merged["doubao_allow_source_fallback"] = norm_fb
+    if merged["video_delivery"] == "link_only":
+        has_dola = any(pool.site_of(n) == sites.DOLA for n in pool.accounts)
+        if has_dola:
+            raise HTTPException(
+                422,
+                "当前号池包含 Dola 账号，全局设为 link_only 会导致 Dola 请求全部返回 422；"
+                "请保持全局为 download 或 link，仅将豆包设为 link_only",
+            )
+    store.set_setting(DELIVERY_SETTINGS_KEY, json.dumps(merged, ensure_ascii=False))
+    _apply_delivery_settings(merged)
+    return _delivery_settings_payload()
 
 
 def _load_responder() -> dict:
@@ -2145,6 +2854,8 @@ async def admin_task_upscale(task_id: str, body: UpscaleRequest, x_admin_key: st
         raise HTTPException(404, "task not found")
     if row.get("status") != "completed" or not row.get("video_url"):
         raise HTTPException(409, "只有已完成且视频还在的任务才能超分")
+    if video_link.is_link_only(row.get("delivery_policy")):
+        raise HTTPException(409, "仅直链任务禁止下载或超分转存")
     if row.get("upscale_status") in ("queued", "processing") or task_id in UPSCALING:
         raise HTTPException(409, "这条视频正在超分")
     if row.get("upscale_status") == "completed" and not body.force:
@@ -2188,12 +2899,26 @@ async def get_video(task_id: str, authorization: str | None = Header(default=Non
         video_url_hd=video_url_hd,
         resolution=row.get("requested_resolution"), upscale_note=_upscale_note(row),
         execution_mode=_task_mode(row),
+        delivery_policy=row.get("delivery_policy") or None,
+        delivery=("bucket" if row.get("storage_url") else "link" if row.get("video_link") else ("download" if row.get("video_url") else None)),
+        delivery_status=row.get("delivery_status") or None,
+        watermark_status=row.get("watermark_status") or None,
+        watermark_reason=row.get("watermark_reason") or None,
+        source_origin=row.get("source_origin") or None,
+        source_strategy=row.get("source_strategy") or None,
+        allow_source_fallback=(bool(row.get("allow_source_fallback")) if row.get("source_strategy") else None),
+        source_fallback_used=(bool(row.get("source_fallback_used")) if row.get("source_strategy") else None),
+        source_fallback_reason=row.get("source_fallback_reason") or None,
+        video_bitrate_estimated=bool(row.get("video_bitrate_estimated")) if row.get("video_bitrate") else None,
     )
 
 
 @app.get("/v1/videos/{task_id}/content")
-async def get_video_content(task_id: str, authorization: str | None = Header(default=None)):
+async def get_video_content(task_id: str, authorization: str | None = Header(default=None),
+                            x_admin_key: str | None = Header(default=None)):
     """new-api 任务插件兼容端点：把已完成的视频文件内容返回给客户端。"""
+    if x_admin_key:
+        raise HTTPException(403, "客户视频接口禁止携带管理凭据")
     client = _auth(authorization)
     row = store.get_for_client(task_id, client["api_key_hash"])
     if not row:
@@ -2204,11 +2929,18 @@ async def get_video_content(task_id: str, authorization: str | None = Header(def
     if video_url_hd and video_url == video_url_hd:   # 自动超分的成片
         return _upscaled_video(row["id"], row.get("upscale_target") or "1080p")
     if row.get("storage_url"):
-        return RedirectResponse(row["storage_url"], status_code=302, headers={"Cache-Control": "public, max-age=3600"})
+        return RedirectResponse(row["storage_url"], status_code=302,
+                                headers={"Cache-Control": "public, max-age=3600",
+                                         "Referrer-Policy": "no-referrer"})
     if row.get("video_link"):
-        link = await video_link.current_link(row, store)
+        link = await _current_video_link(row)
         if link:
-            return RedirectResponse(link, status_code=302, headers={"Cache-Control": "private, max-age=60"})
+            return RedirectResponse(link, status_code=302,
+                                    headers={"Cache-Control": "private, max-age=60",
+                                             "Referrer-Policy": "no-referrer"})
+        raise HTTPException(502, "upstream video link unavailable")
+    if video_link.is_link_only(row.get("delivery_policy")):
+        raise HTTPException(502, "upstream video link unavailable")
     timeout = aiohttp.ClientTimeout(total=120)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(row["video_url"]) as resp:
@@ -2372,7 +3104,11 @@ async def ark_create_task(body: dict, authorization: str | None = Header(default
             raise HTTPException(422, "工作模式时长无效")
         resp = await _submit_task(client, requested_model, prompt, ratio, seconds, reference_images,
                                   reference_source=body.get("reference_source"), resolution=resolution,
-                                  execution_mode="work", video_count=body.get("video_count", 1))
+                                  execution_mode="work", video_count=body.get("video_count", 1),
+                                  delivery_policy=body.get("delivery_policy"),
+                                  require_unwatermarked=body.get("require_unwatermarked"),
+                                  source_strategy=body.get("source_strategy"),
+                                  allow_source_fallback=body.get("allow_source_fallback"))
         return {"id": resp.id, "status": resp.status}
     if sites.is_doubao_model(requested_model):
         try:
@@ -2381,7 +3117,12 @@ async def ark_create_task(body: dict, authorization: str | None = Header(default
             seconds = 5
         resp = await _submit_task(client, requested_model, prompt, ratio, seconds, reference_images,
                                   reference_source=body.get("reference_source"), resolution=resolution,
-                                  execution_mode=body.get("execution_mode") or "auto", video_count=body.get("video_count", 1))
+                                  execution_mode=body.get("execution_mode") or "auto",
+                                  video_count=body.get("video_count", 1),
+                                  delivery_policy=body.get("delivery_policy"),
+                                  require_unwatermarked=body.get("require_unwatermarked"),
+                                  source_strategy=body.get("source_strategy"),
+                                  allow_source_fallback=body.get("allow_source_fallback"))
         return {"id": resp.id, "status": resp.status}
     execution_mode = body.get("execution_mode") or "auto"
     version = _model_version(requested_model)
@@ -2410,7 +3151,11 @@ async def ark_create_task(body: dict, authorization: str | None = Header(default
         )
     resp = await _submit_task(client, model, prompt, ratio, duration, reference_images,
                               reference_source=body.get("reference_source"), resolution=resolution,
-                              execution_mode=execution_mode, video_count=body.get("video_count", 1))
+                              execution_mode=execution_mode, video_count=body.get("video_count", 1),
+                              delivery_policy=body.get("delivery_policy"),
+                              require_unwatermarked=body.get("require_unwatermarked"),
+                              source_strategy=body.get("source_strategy"),
+                              allow_source_fallback=body.get("allow_source_fallback"))
     return {"id": resp.id, "status": resp.status}
 
 
@@ -2487,7 +3232,6 @@ async def health():
     return {
         "ok": True,
         "version": APP_VERSION,
-        "accounts": pool.account_status(),
         "pool": meta,
         "storage": storage,
         "queue": queue,
@@ -2542,6 +3286,7 @@ async def admin_accounts(x_admin_key: str | None = Header(default=None)):
     _admin_auth(x_admin_key)
     accounts = pool.list_accounts(processing_accounts=store.busy_account_ids())
     sessions = proxy_store.sessions_snapshot()
+    login_environments = proxy_store.login_environment_snapshot([a["name"] for a in accounts])
     for acc in accounts:
         info = get_account_proxy(acc["name"])
         acc["proxy_id"] = info["id"] if info else None
@@ -2553,6 +3298,10 @@ async def admin_accounts(x_admin_key: str | None = Header(default=None)):
         acc["exit_probe_at"] = sess.get("last_probe_at", 0)
         acc["exit_probe_ok"] = bool(sess.get("last_probe_ok"))
         acc["exit_probe_detail"] = sess.get("last_probe_detail", "")
+        acc["login_environment"] = login_environments.get(acc["name"], {
+            "login_recorded": False, "login_proxy_source": "unknown",
+            "proxy_changed_since_login": None,
+        })
     return {
         "v20_durations": list(config.V20_DURATIONS),
         "login_platforms": _login_catalog(),
@@ -3116,6 +3865,21 @@ async def admin_test_generate(name: str, body: TestGenRequest,
         raise HTTPException(
             422, f"{_public_model(version)} 仅支持 {'/'.join(map(str, _v20_durations(execution_mode)))} 秒视频"
                  f"（收到 {body.duration} 秒）")
+    try:
+        resolved_opts = video_link.resolve_delivery_options(
+            body.model, requested_policy=body.delivery_policy,
+            require_unwatermarked=body.require_unwatermarked,
+            source_strategy=body.source_strategy,
+            allow_source_fallback=body.allow_source_fallback,
+        )
+        resolved_policy = resolved_opts["delivery_policy"]
+        resolved_req_unwm = resolved_opts["require_unwatermarked"]
+        resolved_src_strategy = resolved_opts["source_strategy"]
+        resolved_allow_fb = resolved_opts["allow_source_fallback"]
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if resolved_policy == "link_only":
+        _validate_link_only_request(body.model, body.duration, execution_mode, body.video_count)
     if not body.force:
         warnings = pool.test_generate_warnings(name, body.model, body.duration, execution_mode=execution_mode)
         if warnings:
@@ -3135,6 +3899,10 @@ async def admin_test_generate(name: str, body: TestGenRequest,
         "ratio": body.ratio,
         "execution_mode": execution_mode,
         "video_count": body.video_count,
+        "delivery_policy": resolved_policy,
+        "require_unwatermarked": resolved_req_unwm,
+        "source_strategy": resolved_src_strategy,
+        "allow_source_fallback": resolved_allow_fb,
         "status": "running",
         "started_at": time.time(),
         "result": None,
@@ -3142,18 +3910,32 @@ async def admin_test_generate(name: str, body: TestGenRequest,
     }
     asyncio.create_task(_run_test_generate(
         task_id, name, body.prompt, body.ratio, body.duration, body.model, execution_mode, body.video_count,
-        references))
-    return {"task_id": task_id, "account": name}
+        references, delivery_policy=resolved_policy, require_unwatermarked=resolved_req_unwm,
+        source_strategy=resolved_src_strategy or None,
+        allow_source_fallback=(resolved_allow_fb if resolved_src_strategy else None)))
+    return {
+        "task_id": task_id, "account": name, "delivery_policy": resolved_policy,
+        "source_strategy": resolved_src_strategy or None,
+        "allow_source_fallback": resolved_allow_fb if resolved_src_strategy else None,
+    }
 
 
 async def _run_test_generate(task_id: str, name: str, prompt: str,
                              ratio: str | None, duration: int, model: str, execution_mode="auto", video_count=1,
-                             reference_images: list[str] | None = None) -> None:
+                             reference_images: list[str] | None = None,
+                             delivery_policy: str | None = None,
+                             require_unwatermarked: bool | None = None,
+                             source_strategy: str | None = None,
+                             allow_source_fallback: bool | None = None) -> None:
     reference_root = None
     try:
         # 测试生成同样消耗账号额度，因此写入正式任务库，便于在任务列表追踪结果。
         store.create(task_id, model, prompt, ratio, duration, account=name, execution_mode=execution_mode, video_count=video_count,
-                     reference_images=json.dumps(reference_images or [], ensure_ascii=False))
+                     reference_images=json.dumps(reference_images or [], ensure_ascii=False),
+                     delivery_policy=delivery_policy,
+                     require_unwatermarked=1 if require_unwatermarked else 0,
+                     source_strategy=source_strategy or "",
+                     allow_source_fallback=1 if allow_source_fallback else 0)
         started = time.time()
         attempt = {"account": name, "attempt": 1, "started_at": started,
                    "stage": "准备生成", "outcome": "running", "stages": []}
@@ -3188,13 +3970,23 @@ async def _run_test_generate(task_id: str, name: str, prompt: str,
             thumbs = await asyncio.to_thread(save_reference_thumbnails, reference_paths, task_id)
             if thumbs:
                 store.update(task_id, reference_thumbs=json.dumps(thumbs))
+        extra_delivery = {}
+        if delivery_policy and _accepts_kwarg(pool.test_generate, "delivery_policy"):
+            extra_delivery["delivery_policy"] = delivery_policy
+        if require_unwatermarked is not None and _accepts_kwarg(pool.test_generate, "require_unwatermarked"):
+            extra_delivery["require_unwatermarked"] = require_unwatermarked
+        if source_strategy and _accepts_kwarg(pool.test_generate, "source_strategy"):
+            extra_delivery["source_strategy"] = source_strategy
+        if allow_source_fallback is not None and _accepts_kwarg(pool.test_generate, "allow_source_fallback"):
+            extra_delivery["allow_source_fallback"] = allow_source_fallback
         result = await pool.test_generate(name, prompt, ratio, duration, model, on_poll=on_poll,
                                           on_conversation_id=on_conversation_id, execution_mode=execution_mode,
-                                          video_count=video_count, reference_image_paths=reference_paths)
-        TEST_JOBS[task_id]["result"] = result
+                                          video_count=video_count, reference_image_paths=reference_paths,
+                                          **extra_delivery)
         if result.get("videos"):
             result["videos"] = [{**item, "video_url": f"{config.PUBLIC_BASE}/videos/{Path(item['local_path']).name}"}
                                 for item in result["videos"]]
+        TEST_JOBS[task_id]["result"] = _sanitize_test_job({"result": result})["result"]
         TEST_JOBS[task_id]["status"] = "done"
         err = result.get("error", "") if not result.get("ok") else ""
         attempt.update(outcome="completed" if result.get("ok") else "failed",
@@ -3206,18 +3998,56 @@ async def _run_test_generate(task_id: str, name: str, prompt: str,
             fields = (await _completion_fields(task_id, result, duration, ratio)
                       if result.get("delivery") == "link" or result.get("local_path")
                       else {"video_url": result.get("video_url")})
-            store.update(task_id, status="completed",
-                         queue_note="",
-                         finished_at=time.time(), **fields)
-            if result.get("delivery") == "link":
-                TEST_JOBS[task_id]["result"] = {**result, "video_url": fields["video_url"]}
+            init_row = store.get(task_id) or {"model": model, "duration": duration, "ratio": ratio,
+                                              "delivery_policy": delivery_policy}
+            val_err = _delivery_validation_error(init_row, result, fields, check_media=True)
+            now = time.time()
+            if val_err:
+                summary = failure_text.summarize(val_err)
+                attempt.update(outcome="failed", error=redact_error(summary), finished_at=now)
+                save_attempt()
+                TEST_JOBS[task_id]["error"] = summary
+                TEST_JOBS[task_id]["result"] = _sanitize_test_job(
+                    {"result": {**result, "ok": False, "error": summary,
+                                "validation_status": "failed", "validation_error": val_err,
+                                "video_url": fields.get("video_url") or ""}})["result"]
+                store.update(task_id, status="failed", queue_note="",
+                             validation_status="failed", validation_error=val_err,
+                             error=summary, quota_claimed=1, quota_claim_state="completed",
+                             finished_at=now, **fields)
+            else:
+                store.update(task_id, status="completed",
+                             queue_note="", validation_status="passed", validation_error="",
+                             quota_claimed=1, quota_claim_state="completed",
+                             finished_at=now, **fields)
+                if result.get("delivery") == "link":
+                    TEST_JOBS[task_id]["result"] = _sanitize_test_job(
+                        {"result": {**result, "video_url": fields["video_url"]}})["result"]
         else:
             status = "风控" if _is_risk_error(err) else "failed"
-            if result.get("local_path") or result.get("delivery") == "link":
+            if result.get("delivery_status") in _DELIVERY_FAILED_STATES:
+                db_fields = {k: result[k] for k in (
+                    "delivery_status", "watermark_status", "watermark_reason", "source_origin",
+                    "source_strategy", "allow_source_fallback", "source_fallback_used", "source_fallback_reason",
+                    "conversation_id", "doubao_download_vid", "video_duration", "video_size",
+                    "video_width", "video_height", "video_codec", "video_bitrate",
+                    "video_bitrate_estimated", "video_link", "video_link_expires_at", "video_model",
+                    "validation_status", "validation_error", "validation_issues",
+                ) if k in result and result[k] not in (None, "")}
+                if result.get("quota_claimed"):
+                    db_fields["quota_claimed"] = 1
+                    db_fields["quota_claim_state"] = "completed"
+                store.update(task_id, **db_fields)
+            elif result.get("local_path") or result.get("delivery") == "link":
                 fields = await _completion_fields(task_id, result, duration, ratio)
+                val_err = str(result.get("validation_error") or result.get("duration_error") or err or "")
+                if val_err:
+                    fields["validation_status"] = "failed"
+                    fields["validation_error"] = val_err
                 store.update(task_id, **fields)
                 if result.get("delivery") == "link":
-                    TEST_JOBS[task_id]["result"] = {**result, "video_url": fields["video_url"]}
+                    TEST_JOBS[task_id]["result"] = _sanitize_test_job(
+                        {"result": {**result, "video_url": fields["video_url"]}})["result"]
             store.update(task_id, status=status, error=failure_text.summarize(err),
                          **upstream_error.failure_fields(result), finished_at=time.time())
             if result.get("recoverable"):
@@ -3257,11 +4087,16 @@ def _retry_block(row: dict) -> str:
     """失败任务不能重试的原因；能重试返回空串。"""
     if row.get("status") != "failed":
         return "只有失败的任务可以重试"
+    if row.get("quota_claim_state") == "pending_reconcile":
+        return "任务已出片且记账待对账，请先点击「完成对账」，不要重新提交生成以免重复扣费"
+    if (row.get("delivery_status") in _DELIVERY_FAILED_STATES
+            or (video_link.is_link_only(row.get("delivery_policy")) and row.get("doubao_download_vid"))):
+        return "视频已生成但直链交付未完成，请使用「重新取回直链」，不要重新提交生成以免重复扣费"
     if _is_work_pair_task(row):
         return "30 秒拼接任务不支持重试"
     if row.get("recover_state") == "watching":
         return "正在取回原会话，等取回结束再重试"
-    had_refs = bool(_task_reference_thumbs(row.get("reference_thumbs")))
+    had_refs = bool(_reference_count(row))
     if had_refs and not _task_reference_list(row):
         return "参考图已清理（本功能上线前失败的任务不保留参考图），无法重试"
     return ""
@@ -3285,12 +4120,18 @@ async def admin_task_retry(task_id: str, x_admin_key: str | None = Header(defaul
     mode = row.get("requested_mode") or row.get("execution_mode") or "auto"
     if mode not in work_reply.EXECUTION_MODES:
         mode = "auto"
+    orig_policy = row.get("delivery_policy") or None
+    orig_unwm = bool(row.get("require_unwatermarked")) if orig_policy else None
+    orig_src_strategy = row.get("source_strategy") or None
+    orig_allow_fb = bool(row.get("allow_source_fallback")) if orig_src_strategy else None
     resp = await _submit_task(
         client, row.get("model"), row.get("prompt") or "", row.get("ratio") if row.get("ratio") != "default" else None,
         int(row.get("duration") or 10), _task_reference_list(row),
         reference_source=row.get("reference_source") or None,
         resolution=row.get("requested_resolution") or None, execution_mode=mode,
-        video_count=int(row.get("video_count") or 1))
+        video_count=int(row.get("video_count") or 1),
+        delivery_policy=orig_policy, require_unwatermarked=orig_unwm,
+        source_strategy=orig_src_strategy, allow_source_fallback=orig_allow_fb)
     store.update(resp.id, retry_of=task_id)
     print(f"[retry] {task_id} → {resp.id}（{user}）", flush=True)
     return {"ok": True, "task_id": resp.id, "retry_of": task_id}
@@ -3298,21 +4139,137 @@ async def admin_task_retry(task_id: str, x_admin_key: str | None = Header(defaul
 
 @app.post("/api/admin/tasks/{task_id}/recover")
 async def admin_work_task_recover(task_id: str, x_admin_key: str | None = Header(default=None)):
-    """取回失败工作任务的原会话；不提交生成、不继续拼接任务。"""
+    """取回失败工作任务的原会话，或重新取回豆包仅直链任务的官方直链；绝不重提生成或重复扣费。"""
     _admin_auth(x_admin_key)
     row = store.get(task_id)
     if not row:
         raise HTTPException(404, "task not found")
-    if row.get("status") == "completed":
-        return {"ok": True, "task_id": task_id, "recover_state": row.get("recover_state") or "completed"}
-    if (row.get("status") != "failed" or not _is_work_task(row) or _is_work_pair_task(row)
-            or not row.get("account") or not row.get("conversation_id")):
-        raise HTTPException(409, "仅支持有原会话的失败工作任务，拼接任务不支持手动取回")
-    if row.get("recover_state") == "watching" and float(row.get("recover_until") or 0) > time.time():
+    lock = _recover_locks.setdefault(task_id, asyncio.Lock())
+    async with lock:
+        row = store.get(task_id)
+        if not row:
+            raise HTTPException(404, "task not found")
+        claim_state = row.get("quota_claim_state") or ("completed" if row.get("quota_claimed") else "unclaimed")
+        if row.get("status") == "completed":
+            if (not row.get("quota_claimed")
+                    and (claim_state == "pending_reconcile"
+                         or (claim_state in ("", "unclaimed")
+                             and video_link.is_link_only(row.get("delivery_policy"))))):
+                claim_state = _claim_recovered_once(
+                    task_id, row, row.get("account") or "", {"task_id": task_id})
+            return {"ok": True, "task_id": task_id,
+                    "recover_state": row.get("recover_state") or "completed",
+                    "quota_claim_state": claim_state}
+        if not row.get("quota_claimed") and claim_state == "pending_reconcile":
+            claim_state = _claim_recovered_once(
+                task_id, row, row.get("account") or "", {"task_id": task_id})
+            if claim_state != "completed":
+                raise HTTPException(409, "记账对账尚未完成，请稍后重试")
+            return {
+                "ok": True,
+                "task_id": task_id,
+                "status": row.get("status"),
+                "recover_state": row.get("recover_state") or "gave_up",
+                "delivery_status": row.get("delivery_status"),
+                "quota_claimed": True,
+                "quota_claim_state": claim_state,
+                "reconciled_only": True,
+            }
+        if (row.get("status") == "failed" and row.get("delivery_status") == "delivered"
+                and row.get("validation_status") == "failed" and row.get("quota_claimed")):
+            return {
+                "ok": True,
+                "task_id": task_id,
+                "status": row.get("status"),
+                "recover_state": row.get("recover_state") or "gave_up",
+                "delivery_status": row.get("delivery_status"),
+                "quota_claimed": True,
+                "quota_claim_state": claim_state,
+                "reconciled_only": True,
+            }
+        if _can_recover_delivery(row):
+            account = row["account"]
+            vid = row.get("doubao_download_vid") or ""
+            req_unwm = bool(row.get("require_unwatermarked"))
+            if _is_work_task(row) and row.get("conversation_id"):
+                if row.get("recover_state") == "watching" and float(row.get("recover_until") or 0) > time.time():
+                    return {"ok": True, "task_id": task_id, "recover_state": "watching"}
+                if not _maybe_start_recovery(task_id, TimeoutError("工作模式官方直链只读取回")):
+                    raise HTTPException(409, "后台取回未启用")
+                return {"ok": True, "task_id": task_id, "recover_state": "watching"}
+            detail = ""
+            if vid and pool.site_of(account) == sites.DOUBAO:
+                try:
+                    refresh_kwargs = dict(require_unwatermarked=req_unwm, strict=True)
+                    if row.get("source_strategy") and _accepts_kwarg(pool.refresh_doubao_download, "source_strategy"):
+                        refresh_kwargs["source_strategy"] = row["source_strategy"]
+                    if row.get("source_strategy") and _accepts_kwarg(pool.refresh_doubao_download, "allow_source_fallback"):
+                        refresh_kwargs["allow_source_fallback"] = bool(row.get("allow_source_fallback"))
+                    if row.get("video_model") and _accepts_kwarg(pool.refresh_doubao_download, "video_model"):
+                        refresh_kwargs["video_model"] = row["video_model"]
+                    source = await asyncio.to_thread(pool.refresh_doubao_download, account, vid, **refresh_kwargs)
+                except Exception as exc:  # noqa: BLE001
+                    source = None
+                    detail = redact_error(exc, limit=200)
+                if source and source.get("ok"):
+                    outcome = await _apply_recovered_delivery(
+                        task_id, row,
+                        {**source, "delivery": "link", "delivery_policy": "link_only",
+                         "doubao_download_vid": source.get("doubao_download_vid") or vid,
+                         "video_model": row.get("video_model") or ""},
+                        from_refresh=True,
+                    )
+                    if outcome.get("identity_mismatch") or outcome["status"] != "completed":
+                        raise HTTPException(409, outcome["error"])
+                    return {"ok": True, "task_id": task_id, "recover_state": "recovered",
+                            "delivery_status": "delivered", "watermark_status": source.get("watermark_status"),
+                            "source_origin": source.get("source_origin"),
+                            "source_fallback_used": bool(source.get("source_fallback_used")),
+                            "quota_claim_state": outcome.get("quota_claim_state")}
+                if source and not source.get("ok"):
+                    detail = str(source.get("error") or source.get("watermark_reason") or "").strip()
+            if row.get("conversation_id") and pool.is_pure_account(account):
+                from dola_pool.dialogue.generation_errors import OfficialDeliveryError
+                try:
+                    fetch_kwargs = dict(
+                        reference_count=_reference_count(row), duration=row.get("duration"),
+                        ratio=row.get("ratio"), delivery_policy="link_only", require_unwatermarked=req_unwm)
+                    if row.get("source_strategy") and _accepts_kwarg(pool.fetch_conversation_video, "source_strategy"):
+                        fetch_kwargs["source_strategy"] = row["source_strategy"]
+                    if row.get("source_strategy") and _accepts_kwarg(pool.fetch_conversation_video, "allow_source_fallback"):
+                        fetch_kwargs["allow_source_fallback"] = bool(row.get("allow_source_fallback"))
+                    if vid and _accepts_kwarg(pool.fetch_conversation_video, "expected_vid"):
+                        fetch_kwargs["expected_vid"] = vid
+                    res = await asyncio.to_thread(
+                        pool.fetch_conversation_video, account, row["conversation_id"], **fetch_kwargs)
+                except OfficialDeliveryError as exc:
+                    _finish_official_delivery_failure(task_id, row, exc, stop_watch=False)
+                    raise HTTPException(409, str(exc)) from exc
+                except Exception as exc:  # noqa: BLE001
+                    raise HTTPException(409, f"重新取回官方直链失败：{redact_error(exc, limit=200)}") from exc
+                if res and res.get("delivery") == "link":
+                    outcome = await _apply_recovered_delivery(task_id, row, res, from_refresh=False)
+                    if outcome.get("identity_mismatch") or outcome["status"] != "completed":
+                        raise HTTPException(409, outcome["error"])
+                    return {"ok": True, "task_id": task_id, "recover_state": "recovered",
+                            "delivery_status": "delivered", "watermark_status": res.get("watermark_status"),
+                            "quota_claim_state": outcome.get("quota_claim_state")}
+                if res and res.get("final"):
+                    upstream = "豆包" if sites.is_doubao_model(row.get("model")) else "dola"
+                    note = f"原会话已结束：{upstream} {res.get('status')}（{(res.get('detail') or '')[:120]}）"
+                    store.update(task_id, error=failure_text.summarize(note), recover_state="gave_up")
+                    raise HTTPException(409, note)
+                if res and res.get("status") == "pending":
+                    raise HTTPException(409, "原会话仍在生成中，暂未产出官方直链")
+            raise HTTPException(409, detail or "官方直链仍未满足仅直链或无水印要求，已保留原视频标识")
+        if (row.get("status") != "failed" or not _is_work_task(row) or _is_work_pair_task(row)
+                or not row.get("account") or not row.get("conversation_id")):
+            raise HTTPException(409, "仅支持有原会话的失败工作任务，或有原视频标识/会话的豆包仅直链任务")
+        if row.get("recover_state") == "watching" and float(row.get("recover_until") or 0) > time.time():
+            return {"ok": True, "task_id": task_id, "recover_state": "watching"}
+        if not _maybe_start_recovery(task_id, TimeoutError("工作模式原会话只读取回")):
+            raise HTTPException(409, "后台取回未启用")
         return {"ok": True, "task_id": task_id, "recover_state": "watching"}
-    if not _maybe_start_recovery(task_id, TimeoutError("工作模式原会话只读取回")):
-        raise HTTPException(409, "后台取回未启用")
-    return {"ok": True, "task_id": task_id, "recover_state": "watching"}
 
 
 @app.get("/api/admin/test-gen/{task_id}")
@@ -3326,8 +4283,12 @@ async def admin_test_gen_status(task_id: str,
     if row.get("recover_state") == "recovered" and row.get("status") == "completed":
         job.update(status="done", error="", result={"ok": True, "account": row.get("account"),
                    "conversation_id": row.get("conversation_id"), "video_url": row.get("video_url"),
+                   "delivery_policy": row.get("delivery_policy"),
+                   "delivery_status": row.get("delivery_status"),
+                   "watermark_status": row.get("watermark_status"),
+                   "watermark_reason": row.get("watermark_reason"),
                    "recovered": True, "videos": _task_videos(row)})
-    return job
+    return _sanitize_test_job(job)
 
 
 @app.post("/api/admin/accounts/{name}/proxy")
@@ -3750,6 +4711,7 @@ def _login_service() -> LoginService:
         google=add_account_flow, apple=apple_login_flow, qr=doubao_login_flow,
         import_cookies=import_cookie_account, bind_proxy=bind_selected_proxy,
         get_proxy=get_account_proxy, set_proxy=set_account_proxy,
+        record_login_environment=proxy_store.record_login_environment,
     )
     return LoginService(LOGIN_REGISTRY, actions, pool=pool, jobs=JOBS, controls=LOGIN_CONTROLS,
                         tasks=LOGIN_TASKS, semaphore=ADD_ACCOUNT_SEM, holder=ADD_SEM_HOLDER)
@@ -3875,7 +4837,7 @@ async def admin_login_answer(name: str, body: LoginAnswer, x_admin_key: str | No
 
 def _submit_login_answer(name, body):
     try:
-        _login_service().answer(name, body.challenge_id, body.code)
+        _login_service().answer(name, body.challenge_id, body.code, age_confirmed=body.age_confirmed)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
     return Response(content='{"ok":true}', media_type="application/json",
@@ -3889,10 +4851,15 @@ async def admin_login_cancel(name: str, x_admin_key: str | None = Header(default
 
 
 async def _cancel_login(name):
+    job = JOBS.get(name, {})
     try:
         await _login_service().cancel(name)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
+    # 只清理本次已取消、未入池的 Google 加号凭据，不碰同名新任务。
+    if (job.get("method") == "google" and job.get("phase") == "cancelled"
+            and name not in JOBS and name not in pool.accounts):
+        cred_store.delete(name)
     return {"ok": True}
 
 
@@ -4019,12 +4986,10 @@ async def admin_tasks(limit: int | None = None, q: str = "", x_admin_key: str | 
         else:
             task_site = ""
         t["site"] = task_site if task_site in (sites.DOLA, sites.DOUBAO) else sites.site_for_model(t.get("model"))
-        t.pop("video_model", None)   # 续签用的上游元数据，面板用不到且体积大
-        t.pop("upscale_job", None)
         t["upscale_public_url"] = _upscale_public_url(t)
         t["mode"] = _task_mode(t)
         t["retry_block"] = _retry_block(t) if t.get("status") == "failed" else ""
-        t.pop("reference_images", None)   # 服务器本地路径，面板不需要
+        _sanitize_task_public(t)   # 剔除签名直链、vid、续签元数据与本地路径
         # 排队中 / 生成中的任务带上预计耗时（与客户接口的 progress 同一口径：
         # 同时长近 3 天已完成任务的平均生成耗时，样本不足用兜底表）
         if t.get("status") in ("queued", "processing"):
@@ -4051,8 +5016,6 @@ async def admin_videos(limit: int | None = None, q: str = "", x_admin_key: str |
             local = Path(config.DOWNLOAD_DIR) / Path(item["video_url"]).name
         else:
             local = None
-        item.pop("video_model", None)
-        item.pop("upscale_job", None)
         item["upscale_public_url"] = _upscale_public_url(item)
         if item.get("storage_url"):
             item["file_exists"] = True
@@ -4072,6 +5035,7 @@ async def admin_videos(limit: int | None = None, q: str = "", x_admin_key: str |
                 item["video_size"] = item["file_size"]
         else:
             item["file_exists"] = False
+        _sanitize_task_public(item)
         out.append(item)
     out.sort(key=lambda x: x.get("created_at") or 0, reverse=True)
     stats = store.video_stats()

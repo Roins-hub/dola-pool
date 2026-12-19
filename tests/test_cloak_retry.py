@@ -118,14 +118,12 @@ def _generate(state, duration=10):
     return _run(ui.generate_video("acc1", "猫", "9:16", duration, on_poll=on_poll, on_retry=on_retry))
 
 
-def test_rejected_submit_is_retried_in_cloakbrowser(browsers):
-    browsers["outcomes"] = [ui.SubmitRejectedError(ui.REJECTED_NOTE), {"video_url": "v"}]
-    result = _generate(browsers)
-    assert result["browser"] == "cloak"
-    assert [c.name for c in browsers["contexts"]] == ["patchright", "cloak"]
-    assert all(c.closed for c in browsers["contexts"])
-    assert browsers["retries"] == 1
-    assert any("CloakBrowser" in p for p in browsers["progress"])
+def test_explicit_upstream_rejection_is_not_retried_in_cloakbrowser(browsers):
+    browsers["outcomes"] = [ui.SubmitRejectedError("Dola 明确返回 710022002")]
+    with pytest.raises(ui.SubmitRejectedError):
+        _generate(browsers)
+    assert [c.name for c in browsers["contexts"]] == ["patchright"]
+    assert browsers["cloak_opened"] == 0 and browsers["retries"] == 0
 
 
 def test_success_in_patchright_never_opens_cloakbrowser(browsers):
@@ -148,28 +146,36 @@ def test_other_failures_are_not_retried(browsers, error):
 
 def test_no_retry_when_unavailable(browsers, monkeypatch):
     monkeypatch.setattr(cloak_retry, "unavailable_reason", lambda account, duration: "未安装 CloakBrowser")
-    browsers["outcomes"] = [ui.SubmitRejectedError(ui.REJECTED_NOTE)]
+    browsers["outcomes"] = [ui.SubmitRejectedError("Dola 明确返回 HTTP 403")]
     with pytest.raises(ui.SubmitRejectedError):
         _generate(browsers)
     assert browsers["cloak_opened"] == 0 and browsers["retries"] == 0
 
 
-def test_rejected_again_in_cloakbrowser_raises_once(browsers):
-    browsers["outcomes"] = [ui.SubmitRejectedError(ui.REJECTED_NOTE), ui.SubmitRejectedError(ui.REJECTED_NOTE)]
-    with pytest.raises(ui.SubmitRejectedError) as exc:
-        _generate(browsers)
-    assert "CloakBrowser 重试也被拒" in str(exc.value)
-    assert browsers["cloak_opened"] == 1
-    assert all(c.closed for c in browsers["contexts"])
+def test_logout_without_explicit_code_is_unconfirmed():
+    assert "710022002" not in ui.UNCONFIRMED_SUBMISSION_NOTE
+    assert issubclass(ui.SubmissionUnconfirmedError, TimeoutError)
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("dola 返回错误 710022002：访问频繁", "710022002"),
+    ("HTTP 401", "认证失效"),
+    ("HTTP 403", "403"),
+    ("HTTP 429", "429"),
+])
+def test_only_explicit_upstream_rejections_receive_codes(raw, expected):
+    assert expected in ui._confirmed_rejection(raw)
+
+
+def test_unknown_logout_is_not_labeled_as_rate_limit():
+    assert ui._confirmed_rejection("退出登录") == ""
 
 
 def test_rejection_counts_as_upstream_throttle():
-    # 号池按 710022002 给账号和出口记限流、换号
-    assert isinstance(ui.SubmitRejectedError(ui.REJECTED_NOTE), ui.RiskControlError)
-    # 在用到时才导入 browser_pool：收集阶段就导入会连带载入真实的 cookie_login，
-    # 让 test_cookie_batch_import 的桩模块失效
+    # 只有明确收到上游错误码才记为限流。页面 logout 本身不能证明 710022002。
     from dola_pool.scheduling import browser_pool
-    assert browser_pool.classify_upstream_failure(ui.REJECTED_NOTE) == "transient"
+    assert browser_pool.classify_upstream_failure("Dola 明确返回 710022002") == "transient"
+    assert browser_pool.classify_upstream_failure(ui.UNCONFIRMED_SUBMISSION_NOTE) != "transient"
 
 
 # ---------- _submit_and_poll：发送后拦下退出登录并判为被拒 ----------
@@ -254,12 +260,19 @@ class _RoutingContext:
 
 class _Replies:
     unsent = None
+    last_explicit_error = ""
 
     def __init__(self, *a):
         pass
 
     def start(self):
         pass
+
+    async def settle(self, seconds=2):
+        pass
+
+    def acknowledged(self):
+        return False
 
     async def unsent_reason(self):
         return _Replies.unsent
@@ -291,18 +304,19 @@ def _submit(context):
                                     None, None, None, None))
 
 
-def test_logout_after_send_is_blocked_and_reported_as_rejection(quiet_page):
+def test_logout_after_send_without_explicit_response_is_unconfirmed(quiet_page):
     context = _RoutingContext(reject_on_send=True)
-    with pytest.raises(ui.SubmitRejectedError) as exc:
+    with pytest.raises(ui.SubmissionUnconfirmedError) as exc:
         _submit(context)
-    assert "710022002" in str(exc.value)
+    assert "提交结果未确认" in str(exc.value)
+    assert "710022002" not in str(exc.value)
     page = context.pages[0]
     assert page.routes and all(r.aborted and not r.continued for r in page.routes)
 
 
 def test_without_rejection_waits_for_conversation_as_before(quiet_page):
     context = _RoutingContext(reject_on_send=False)
-    with pytest.raises(TimeoutError, match="conversation_id"):
+    with pytest.raises(ui.SubmissionUnconfirmedError, match="提交结果未确认"):
         _submit(context)
 
 

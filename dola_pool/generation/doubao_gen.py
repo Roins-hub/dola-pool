@@ -563,33 +563,236 @@ def _confirm_authorization(dp, session, ctx, headers, conversation_id: str, msgs
 
 def nowatermark_url(dp, session, ctx, vid: str) -> tuple[str, float | None]:
     """官方无水印下载地址（网页「下载」按钮用的同一个接口）。"""
+    resource = nowatermark_resource(dp, session, ctx, vid)
+    return resource["url"], resource["duration"]
+
+
+_ORIG_NOWATERMARK_URL = nowatermark_url
+
+
+def nowatermark_resource(dp, session, ctx, vid: str) -> dict:
+    """调用官方下载接口并返回 URL、时长与原始条目信息（不执行任何解密或改写）。"""
+    from dola_pool.media import video_link
     data = dp.dola_api_post_json(session, ctx, "/creativity/resource/get_without_watermark",
                                  {"vid": [vid]}, label="get_without_watermark",
                                  referer=f"{dp.BASE}/chat/")
     info = (((data.get("data") or {}).get("download_video") or {}).get(vid) or {})
+    if not isinstance(info, dict):
+        info = {}
+    mismatch = video_link.info_vid_mismatch(info, vid)
+    if mismatch:
+        return {
+            "url": "", "duration": None, "info": info, "vid_mismatch": mismatch,
+            "error": f"官方下载接口内部视频标识（{mismatch}）与请求（{vid}）不一致",
+        }
     url = str(info.get("download_url") or "")
     try:
         seconds = float(info.get("duration")) if info.get("duration") is not None else None
     except (TypeError, ValueError):
         seconds = None
-    return url, seconds
+    return {"url": url, "duration": seconds, "info": info}
 
 
-def _download(dp, session, ctx, conversation_id: str, vid: str, chain: Any, out_path: Path) -> tuple[Path, str, bool]:
-    """先取无水印原片；拿不到就退回会话里的带水印地址（并在结果里注明）。"""
-    url, unwatermarked = "", True
+def _official_resource(dp, session, ctx, vid: str) -> dict:
+    if nowatermark_url is not _ORIG_NOWATERMARK_URL:
+        url, seconds = nowatermark_url(dp, session, ctx, vid)
+        return {"url": url, "duration": seconds, "info": None}
+    return nowatermark_resource(dp, session, ctx, vid)
+
+
+def refresh_download_source(state_file, proxy: str, vid: str, *,
+                            require_unwatermarked: bool = False,
+                            account_setting: bool | None = None,
+                            strict: bool = False,
+                            source_strategy: str | None = None,
+                            allow_source_fallback: bool | None = None,
+                            video_model: str = "",
+                            expected_source_kind: str | None = None,
+                            high_bitrate_candidates: list[dict] | None = None) -> dict | None:
+    """只刷新官方已生成视频的下载地址，不重新提交任务、不执行解密或下载。"""
+    from dola_pool.media import video_link
+    dp = _site()
+    _load_state(Path(state_file))
+    session, ctx, _ = _session(dp, state_file, proxy)
     try:
-        url, _ = nowatermark_url(dp, session, ctx, vid)
+        resource = _official_resource(dp, session, ctx, vid)
+        if resource.get("vid_mismatch"):
+            return None
+        if not strict:
+            return video_link.official_source(resource["url"])
+        setting = account_setting
+        if setting is None:
+            try:
+                setting = watermark_off(dp, session, ctx)
+            except Exception:  # noqa: BLE001 - 设置读失败不影响按官方响应字段校验
+                setting = None
+        if source_strategy or expected_source_kind or high_bitrate_candidates is not None:
+            info = resource.get("info") if isinstance(resource.get("info"), dict) else {}
+            eff_vm = video_model or (info.get("video_model") if isinstance(info.get("video_model"), str) else "")
+            checked = video_link.select_official_candidate(
+                official_download=(
+                    {"url": resource["url"], "info": info, "duration": resource.get("duration"), "video_model": eff_vm}
+                    if resource.get("url") else None
+                ),
+                high_bitrate_candidates=high_bitrate_candidates,
+                source_strategy=source_strategy,
+                allow_source_fallback=allow_source_fallback,
+                require_unwatermarked=require_unwatermarked,
+                account_setting=setting,
+                video_model=eff_vm,
+                expected_vid=vid,
+                expected_source_kind=expected_source_kind,
+            )
+            return checked if checked.get("ok") else None
+        checked = video_link.inspect_official_source(
+            resource["url"], info=resource.get("info"), account_setting=setting,
+            require_unwatermarked=require_unwatermarked, duration=resource.get("duration"),
+            source_origin="doubao_official_download", expected_vid=vid,
+        )
+        return checked if checked.get("ok") else None
+    finally:
+        session.close()
+
+
+def _deliver_link_only(dp, session, ctx, conversation_id: str, vid: str, duration: int | None,
+                       video_model: str, validation_error: str, *, account: str = "",
+                       require_unwatermarked: bool = True, no_watermark_setting: bool | None = None,
+                       doubao_paid: bool = False, source_origin: str = "doubao_official_download",
+                       source_strategy: str | None = None,
+                       allow_source_fallback: bool | None = None,
+                       high_bitrate_candidates: list[dict] | None = None) -> dict:
+    """严格仅直链交付：按豆包来源策略筛选授权合格候选，绝不解密 qAAB、改写 fallback_api 或下载。"""
+    from dola_pool.dialogue.generation_errors import OfficialDeliveryError
+    from dola_pool.media import video_link
+    strat, allow_fb = video_link.normalize_source_options(source_strategy, allow_source_fallback)
+    resource: dict = {"url": "", "duration": None, "info": None}
+    resource_err = None
+    need_official_call = not (strat == "high_bitrate_only" and high_bitrate_candidates)
+    if need_official_call:
+        try:
+            resource = _official_resource(dp, session, ctx, vid)
+        except Exception as exc:  # noqa: BLE001
+            resource_err = exc
+            log.warning("doubao 官方直链获取失败 %s: %s", vid, redact_error(exc, limit=200))
+    if resource.get("vid_mismatch"):
+        raise OfficialDeliveryError(
+            f"视频已生成，但{resource.get('error') or '官方响应视频标识不一致'}；已保留原会话与视频标识，未下载、未换号、未重提",
+            delivery_status="link_unavailable", watermark_status="unknown",
+            watermark_reason="官方接口内部视频标识与原任务不一致",
+            source_origin=source_origin, account=account, conversation_id=conversation_id,
+            doubao_download_vid=vid, video_model=video_model,
+            no_watermark_setting=no_watermark_setting, doubao_paid=doubao_paid,
+            validation_error=validation_error,
+            source_strategy=strat, allow_source_fallback=allow_fb,
+        )
+    info = resource.get("info") if isinstance(resource.get("info"), dict) else {}
+    eff_vm = video_model or (info.get("video_model") if isinstance(info.get("video_model"), str) else "")
+    checked = video_link.select_official_candidate(
+        official_download=(
+            {"url": resource["url"], "info": info, "duration": resource.get("duration"), "video_model": eff_vm}
+            if resource.get("url") else None
+        ),
+        high_bitrate_candidates=high_bitrate_candidates,
+        source_strategy=strat,
+        allow_source_fallback=allow_fb,
+        require_unwatermarked=require_unwatermarked,
+        account_setting=no_watermark_setting,
+        video_model=eff_vm,
+        expected_vid=vid,
+    )
+    if not checked.get("ok"):
+        status = checked.get("delivery_status") or "link_unavailable"
+        reason = checked.get("reason") or "官方直链不符合仅直链交付要求"
+        if resource_err is not None and not resource.get("url") and not checked.get("video_url"):
+            reason = f"{reason}（官方接口请求异常：{type(resource_err).__name__}）"
+        prefix = "视频已生成，交付未完成：" if status == "link_unavailable" else "视频已生成，交付未完成："
+        raise OfficialDeliveryError(
+            f"{prefix}{reason}；已保留原会话与视频标识，未下载、未换号、未重提",
+            delivery_status=status,
+            watermark_status=checked.get("watermark_status") or "unknown",
+            watermark_reason=checked.get("watermark_reason") or reason,
+            source_origin=checked.get("source_origin") or source_origin,
+            account=account, conversation_id=conversation_id,
+            doubao_download_vid=vid,
+            video_duration=checked.get("video_duration"),
+            video_size=checked.get("video_size"),
+            video_width=checked.get("video_width"),
+            video_height=checked.get("video_height"),
+            video_codec=checked.get("video_codec") or "",
+            video_bitrate=checked.get("video_bitrate"),
+            video_bitrate_estimated=checked.get("video_bitrate_estimated") or 0,
+            video_link=checked.get("video_url") or "",
+            link_expires_at=checked.get("link_expires_at"),
+            video_model=eff_vm,
+            no_watermark_setting=no_watermark_setting, doubao_paid=doubao_paid,
+            validation_error=validation_error,
+            source_strategy=checked.get("source_strategy") or strat,
+            allow_source_fallback=checked.get("allow_source_fallback", allow_fb),
+            source_fallback_used=0,
+            source_fallback_reason="",
+        )
+    actual = checked.get("video_duration")
+    if duration and actual and clip_is_short(actual, duration):
+        validation_error = "; ".join(filter(None, (
+            validation_error,
+            f"豆包实际生成 {actual:.1f} 秒（请求 {duration} 秒），已保留直链信息，未补做",
+        )))
+    if not eff_vm and actual:
+        eff_vm = json.dumps({"video_duration": actual})
+    return {
+        "video_url": checked["video_url"],
+        "local_path": "",
+        "delivery": "link",
+        "delivery_policy": "link_only",
+        "delivery_status": "delivered",
+        "source_origin": checked.get("source_origin") or source_origin,
+        "source_strategy": checked.get("source_strategy") or strat,
+        "allow_source_fallback": checked.get("allow_source_fallback", int(allow_fb)),
+        "source_fallback_used": checked.get("source_fallback_used") or 0,
+        "source_fallback_reason": checked.get("source_fallback_reason") or "",
+        "watermark_status": checked["watermark_status"],
+        "watermark_reason": checked["watermark_reason"],
+        "doubao_download_vid": vid,
+        "video_model": eff_vm,
+        "video_size": checked.get("video_size"),
+        "video_width": checked.get("video_width"),
+        "video_height": checked.get("video_height"),
+        "video_duration": actual,
+        "video_codec": checked.get("video_codec") or "",
+        "video_bitrate": checked.get("video_bitrate"),
+        "video_bitrate_estimated": checked.get("video_bitrate_estimated") or 0,
+        "link_expires_at": checked["link_expires_at"],
+        "unwatermarked": checked["watermark_status"] == "unwatermarked",
+        "validation_error": validation_error,
+    }
+
+
+def _deliver(dp, session, ctx, conversation_id: str, vid: str, chain: Any, out_path: Path,
+             duration: int | None, validation_error: str, *, policy: str | None = None) -> dict:
+    """在下载前验证官方原地址。缺少时长或无法直连时仍保存原文件。"""
+    from dola_pool.media import video_link
+    with video_link.policy_scope(policy):
+        link_allowed = video_link.enabled()
+    url, seconds = "", None
+    try:
+        url, seconds = nowatermark_url(dp, session, ctx, vid)
     except Exception as exc:  # noqa: BLE001
-        log.warning("doubao 无水印地址获取失败 %s: %s", vid, redact_error(exc, limit=200))
+        log.warning("doubao 下载地址获取失败 %s: %s", vid, redact_error(exc, limit=200))
+    official = bool(url)
+    if (official and link_allowed and not validation_error and seconds and 0 < seconds < 86400
+            and not (duration and clip_is_short(seconds, duration))):
+        source = video_link.official_source(url)
+        if source:
+            return {**source, "delivery": "link", "local_path": "", "doubao_download_vid": vid,
+                    "video_model": json.dumps({"video_duration": seconds}), "video_duration": seconds,
+                    "unwatermarked": False}
     if not url:
-        unwatermarked = False
         urls = dp.find_video_urls(chain)
         url = urls[0] if urls else ""
     if not url:
         raise PureApiError(f"豆包出片了（vid={vid}），但拿不到下载地址")
     saved = dp.download_video(url, str(out_path), referer=f"{dp.BASE}/chat/{conversation_id}", proxy="")
-    return Path(saved), url, unwatermarked
+    return {"local_path": str(saved), "download_url": url, "unwatermarked": official}
 
 
 def _post_plain(dp, session, ctx, endpoint: str, body: dict) -> dict:
@@ -728,6 +931,10 @@ def generate_doubao_video(
     on_poll: Callable | None = None,
     on_balance: Callable | None = None,      # 豆包不报剩余条数，保留参数只为与 dola 路径同签名
     reference_image_paths: list | None = None,
+    delivery_policy: str | None = None,
+    require_unwatermarked: bool | None = None,
+    source_strategy: str | None = None,
+    allow_source_fallback: bool | None = None,
 ) -> dict[str, Any]:
     spec = sites.doubao_spec(model)
     if spec is None:
@@ -1066,6 +1273,7 @@ def generate_doubao_video(
                 f"{account} 豆包等待出片超时：已等 {waited} 分钟仍未出片；豆包端可能仍在生成，"
                 f"为避免重复扣额度不自动重提。豆包回执：{' | '.join(seen_texts)[-300:]}")
 
+        from dola_pool.dialogue.generation_errors import OfficialDeliveryError
         from dola_pool.media import video_link
         from dola_pool.dialogue.work_reply import video_models
         models = video_models(chain)
@@ -1074,12 +1282,38 @@ def generate_doubao_video(
         validation_error = "; ".join(filter(None, (
             f"参考图未用于生成：{reference_error}" if reference_error else "",
             video_ratio_error(video_model, ratio))))
-        if video_link.enabled():
+        policy, req_unwm = video_link.resolve_policy(model, requested=delivery_policy,
+                                                     require_unwatermarked=require_unwatermarked)
+        if policy == "link_only":
+            delivered = _deliver_link_only(
+                dp, session, ctx, conversation_id, vid, duration, video_model, validation_error,
+                account=account, require_unwatermarked=req_unwm,
+                no_watermark_setting=no_watermark, doubao_paid=paid,
+                source_origin="doubao_official_download",
+                source_strategy=source_strategy,
+                allow_source_fallback=allow_source_fallback,
+            )
+            _emit_note_text(on_poll, "豆包：视频已生成，官方仅直链校验通过")
+            return {
+                **delivered,
+                "account": account,
+                "conversation_id": conversation_id,
+                "duration": duration,
+                "model": upstream_model,
+                "pure_api": True,
+                "site": sites.DOUBAO,
+                "no_watermark_setting": no_watermark,
+                "doubao_paid": paid,
+                "credits_used": None,
+                "credits_left": None,
+            }
+        if policy == "link":
             for vm_str in models:
                 vm = json.loads(vm_str)
                 if str(vm.get("vid") or vm.get("video_id") or "") != str(vid):
                     continue
-                linked = asyncio.run(video_link.from_model(vm_str, account, conversation_id))
+                with video_link.policy_scope("link"):
+                    linked = asyncio.run(video_link.from_model(vm_str, account, conversation_id))
                 if linked:
                     if clip_is_short(linked["video_duration"], duration):
                         validation_error = "; ".join(filter(None, (validation_error,
@@ -1095,24 +1329,27 @@ def generate_doubao_video(
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f"{account}_{uuid.uuid4().hex[:12]}.mp4"
         try:
-            saved, url, unwatermarked = _download(dp, session, ctx, conversation_id, vid, chain, out_path)
+            delivered = _deliver(dp, session, ctx, conversation_id, vid, chain, out_path, duration, validation_error, policy=policy)
+        except OfficialDeliveryError:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise TimeoutError(f"{account} 视频已生成但交付失败，保留原会话取回，不重新生成：{redact_error(exc, limit=200)}") from None
-        actual = _media_duration(saved)
+        if delivered.get("delivery") == "link":
+            _emit_note_text(on_poll, "豆包：视频已生成，官方下载直链交付")
+        actual = delivered.get("video_duration") or _media_duration(Path(delivered["local_path"]))
         if clip_is_short(actual, duration):
             validation_error = "; ".join(filter(None, (validation_error,
                 f"豆包实际生成 {actual:.1f} 秒（请求 {duration} 秒），已保留成片，未补做")))
         return {
-            "local_path": str(saved),
+            **delivered,
             "account": account,
             "conversation_id": conversation_id,
-            "download_url": url,
             "duration": duration,
             "model": upstream_model,
             "pure_api": True,
             "site": sites.DOUBAO,
             # 下载接口对没关水印的号也会给「无水印」地址，但画面里照样有「豆包AI生成」：以号的设置为准
-            "unwatermarked": bool(unwatermarked and no_watermark),
+            "unwatermarked": bool(delivered["unwatermarked"] and no_watermark),
             "no_watermark_setting": no_watermark,
             "doubao_paid": paid,
             "validation_error": validation_error,
@@ -1128,8 +1365,16 @@ def generate_doubao_video(
 
 def fetch_conversation_video(cookie_state_path, conversation_id: str, *, proxy: str = "",
                              output_dir: str | Path | None = None, reference_count: int = 0,
-                             duration: int | None = None, ratio: str | None = None) -> dict:
-    """超时任务取回：只查已有会话，出片了就下载；**不提交任何新请求、不回确认**。"""
+                             duration: int | None = None, ratio: str | None = None,
+                             delivery_policy: str | None = None,
+                             require_unwatermarked: bool | None = None,
+                             source_strategy: str | None = None,
+                             allow_source_fallback: bool | None = None,
+                             account: str = "",
+                             expected_vid: str | None = None) -> dict:
+    """超时任务取回：只查已有会话，出片后按任务交付策略交付，不重新生成或回复确认。"""
+    from dola_pool.dialogue.generation_errors import OfficialDeliveryError
+    from dola_pool.media import video_link
     dp = _site()
     _load_state(Path(cookie_state_path))
     session, ctx, _ = _session(dp, cookie_state_path, proxy)
@@ -1138,23 +1383,73 @@ def fetch_conversation_video(cookie_state_path, conversation_id: str, *, proxy: 
         msgs = _messages(chain)
         reference_error = creation_reference_error(msgs, bool(reference_count or
                                                    any(m.get("references") for m in msgs if not m["bot"])))
-        vid = next((m["vids"][0] for m in msgs if m["bot"] and m["vids"]), "")
+        all_vids = list(dict.fromkeys(
+            str(v) for m in msgs if m["bot"] for v in (m.get("vids") or ()) if v
+        ))
+        want_vid = str(expected_vid or "").strip()
+        policy, req_unwm = video_link.resolve_policy("doubao-seedance-2.0-mini",
+                                                     requested=delivery_policy,
+                                                     require_unwatermarked=require_unwatermarked)
+        if want_vid:
+            if want_vid in all_vids:
+                vid = want_vid
+            elif all_vids:
+                raise OfficialDeliveryError(
+                    f"原会话中的视频标识（{'、'.join(all_vids[:3])}）与原任务（{want_vid}）不一致，已保留原任务，禁止覆盖",
+                    delivery_status="link_unavailable", watermark_status="unknown",
+                    watermark_reason="会话返回的视频标识与原任务不一致",
+                    source_origin="doubao_official_download", account=account,
+                    conversation_id=conversation_id, doubao_download_vid=want_vid,
+                    validation_error=(f"参考图未用于生成：{reference_error}" if reference_error else ""),
+                )
+            else:
+                vid = ""
+        elif policy == "link_only" and len(all_vids) > 1:
+            raise OfficialDeliveryError(
+                f"原会话包含多个视频标识（{'、'.join(all_vids[:3])}），且任务缺少原视频标识，无法唯一确认原片",
+                delivery_status="link_unavailable", watermark_status="unknown",
+                watermark_reason="会话存在多个候选视频，无法唯一确认原片",
+                source_origin="doubao_official_download", account=account,
+                conversation_id=conversation_id,
+                validation_error=(f"参考图未用于生成：{reference_error}" if reference_error else ""),
+            )
+        else:
+            vid = all_vids[0] if all_vids else ""
         texts = [m["text"] for m in msgs if m["bot"] and m["text"]]
         detail = " | ".join(texts)[-300:]
         if vid:
-            out_dir = Path(output_dir or config.DOWNLOAD_DIR)
-            out_dir.mkdir(parents=True, exist_ok=True)
-            saved, _url, _ = _download(dp, session, ctx, conversation_id, vid, chain,
-                                       out_dir / f"recovered_{uuid.uuid4().hex[:12]}.mp4")
             from dola_pool.dialogue.work_reply import video_models
             vm = next((raw for raw in video_models(chain)
                        if str(json.loads(raw).get("vid") or json.loads(raw).get("video_id") or "") == vid), "")
-            actual = _media_duration(saved) if duration else None
             errors = [f"参考图未用于生成：{reference_error}" if reference_error else "",
                       video_ratio_error(vm, ratio)]
+            if policy == "link_only":
+                try:
+                    no_wm = watermark_off(dp, session, ctx)
+                except Exception:  # noqa: BLE001
+                    no_wm = None
+                delivered = _deliver_link_only(
+                    dp, session, ctx, conversation_id, vid, duration, vm,
+                    "; ".join(filter(None, errors)), account=account,
+                    require_unwatermarked=req_unwm, no_watermark_setting=no_wm,
+                    source_origin="doubao_official_download",
+                    source_strategy=source_strategy,
+                    allow_source_fallback=allow_source_fallback,
+                )
+                return {**delivered, "status": "succeeded", "final": False,
+                        "detail": detail, "conversation_id": conversation_id}
+            out_dir = Path(output_dir or config.DOWNLOAD_DIR)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            delivered = _deliver(dp, session, ctx, conversation_id, vid, chain,
+                                 out_dir / f"recovered_{uuid.uuid4().hex[:12]}.mp4", duration,
+                                 "; ".join(filter(None, errors)), policy=policy)
+            delivered.pop("download_url", None)
+            actual = delivered.get("video_duration")
+            if not actual and duration:
+                actual = _media_duration(Path(delivered["local_path"]))
             if duration and clip_is_short(actual, duration):
                 errors.append(f"豆包实际生成 {actual:.1f} 秒（请求 {duration} 秒），已保留成片，未补做")
-            return {"status": "succeeded", "local_path": str(saved), "final": False,
+            return {**delivered, "status": "succeeded", "final": False,
                     "validation_error": "; ".join(filter(None, errors)),
                     "detail": detail, "conversation_id": conversation_id}
         latest = next((m for m in reversed(msgs) if m["bot"]), {})

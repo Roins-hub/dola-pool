@@ -92,6 +92,8 @@ const reply = (index,data,status=200) => requests[index].resolve({ok:status===20
   assert.equal(node('#f_name').value,'my_account');
   execute("setAddMode('cookie')");
   assert.match(dialog(),/豆包（Doubao）导出/);
+  assert.match(dialog(),/单行 Cookie 请求头/);
+  assert.match(dialog(),/sessionid/);
   execute("setAddMode('qr');refresh=()=>{}");
   const start=execute('submitAddAccount()');
   assert.deepStrictEqual(JSON.parse(requests[9].options.body),
@@ -192,5 +194,41 @@ const reply = (index,data,status=200) => requests[index].resolve({ok:status===20
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(node('#loginQrBox').hidden,true);
   assert.equal(node('#loginQrImg').src,'');
+  execute("openLoginProgress('google_acc','Google 登录')");
+  reply(19,{jobs:{google_acc:{status:'running',method:'google',site:'dola',phase:'waiting_user',
+    cancellable:true,challenge:{kind:'age',id:'age1',expires_at:Date.now()/1000+180}}}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(node('#loginAgeBox').hidden,false);
+  assert.equal(node('#loginContinue').hidden,true);
+  await execute('submitLoginAnswer()');
+  assert.equal(requests.length,20);
+  const confirmation=execute('submitLoginAnswer(true)');
+  await execute('submitLoginAnswer(true)');
+  assert.equal(requests.length,21);
+  assert.deepEqual(JSON.parse(requests[20].options.body),{challenge_id:'age1',age_confirmed:true});
+  reply(20,{ok:true});
+  await confirmation;
+  assert.equal(node('#loginAgeBox').hidden,true);
+  // 固定视口和触发器位置，验证长列表不再因为内容变高向上翻。
+  ctx.window={visualViewport:{width:390,height:682,offsetLeft:0,offsetTop:0}};
+  ctx.innerHeight=682;
+  const anchor={getBoundingClientRect:()=>({left:28,right:362,width:334,top:327,bottom:361}),setAttribute(){}};
+  const list={id:'selPickList',style:{},dataset:{},hidden:true,offsetHeight:1500};
+  const place=execute('placePicker');
+  place(list,anchor);
+  assert.equal(list.dataset.side,'down');
+  assert.equal(list.style.top,'366px');
+  assert.equal(list.style.width,'334px');
+  assert.equal(list.style.maxHeight,'266px');
+  ctx.window.visualViewport.height=510;
+  place(list,anchor);
+  assert.equal(list.dataset.side,'down');
+  assert(parseInt(list.style.maxHeight)<=134);
+  ctx.window.visualViewport.height=410;
+  ctx.innerHeight=410;
+  place(list,anchor);
+  assert.equal(list.dataset.side,'up');
+  assert.equal(list.style.bottom,'88px');
+  assert.equal(list.style.top,'auto');
   console.log('local controls, pending GET deduplication, immediate dialogs, input preservation, stale response and retry: passed');
 })().catch(e=>{console.error(e);process.exit(1)});

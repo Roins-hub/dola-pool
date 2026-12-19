@@ -3,21 +3,40 @@ import inspect
 import json
 
 from dola_pool.generation import sites
+from dola_pool.identity.cookie_import import parse_cookie_header_text
 from dola_pool.identity.cookie_login import normalize_cookies, validate_cookie_site
 from .models import LoginRequest, LoginResult
 from .platforms import DOLA, DOUBAO
 from .registry import LoginRegistry, Provider
 
 
+def cookie_payload(req: LoginRequest) -> list[dict] | dict:
+    """单账号只接受一份数据。保留 JSON 对象中的本地存储信息。"""
+    raw = req.cookies.strip()
+    if not raw:
+        raise ValueError("请粘贴 Cookie JSON 或单行 Cookie 请求头")
+    if raw.startswith(("[", "{")):
+        return json.loads(raw)
+    if not req.site:
+        raise ValueError("Cookie 请求头不包含域名，请明确选择账号平台")
+    if len(raw.splitlines()) != 1:
+        raise ValueError("一次只能导入一个账号，请使用单行 Cookie 请求头")
+    states = parse_cookie_header_text(raw, req.site)
+    if len(states) != 1:
+        raise ValueError("Cookie 请求头格式错误")
+    return states[0]["cookies_list"]
+
+
 def normalize_request(body: LoginRequest) -> LoginRequest:
-    """兼容未指定站点与登录方式的旧版请求。显式选择始终优先。"""
+    """兼容旧版 JSON 自动识别。无域名的请求头不能推断来源平台。"""
     req = body.model_copy(update={"email": body.email.strip(), "cookies": body.cookies.strip()})
     if req.login_method is None:
         req.login_method = "cookie" if req.cookies else "google"
     if req.site is None:
-        req.site = DOLA.key
         if req.login_method == "cookie" and req.cookies:
-            req.site = sites.site_of_cookies(normalize_cookies(json.loads(req.cookies)))
+            req.site = sites.site_of_cookies(normalize_cookies(cookie_payload(req)))
+        else:
+            req.site = DOLA.key
     return req
 
 
@@ -49,14 +68,21 @@ def _cookie(req):
     # 兼容旧客户端传入的账号邮箱标签，禁止将密码与 Cookie 混用。
     if req.password or req.totp:
         raise ValueError("Cookie 导入不能附带密码或 TOTP 密钥")
-    if not req.cookies:
-        raise ValueError("请粘贴 Cookie JSON")
-    validate_cookie_site(json.loads(req.cookies), req.site)
+    payload = cookie_payload(req)
+    validate_cookie_site(payload, req.site)
+    domain = f"{req.site}.com"
+    for item in normalize_cookies(payload):
+        host = str(item.get("domain") or "").lower().lstrip(".")
+        if (item["name"] == "sessionid" and str(item["value"] or "").strip()
+                and (host == domain or host.endswith("." + domain))):
+            return
+    raise ValueError("所选平台的 Cookie 缺少有效的 sessionid，请检查登录状态及导出内容")
 
 
 async def google(req, control, actions):
-    control.stage("Google 登录中（打开浏览器走 OAuth，通常 1~3 分钟）")
-    await actions.google(req.name, req.email, req.password, req.totp)
+    control.stage("正在打开 Dola 登录页")
+    kwargs = {"control": control} if "control" in inspect.signature(actions.google).parameters else {}
+    await actions.google(req.name, req.email, req.password, req.totp, **kwargs)
     return LoginResult("login", True)
 
 
@@ -70,7 +96,7 @@ async def cookie(req, control, actions):
     verify = not req.cookie_skip_verify
     control.stage("导入 Cookie" + (" 并在线验证登录态" if verify else ""), "verifying")
     result = await actions.import_cookies(
-        req.name, json.loads(req.cookies), require_login=verify,
+        req.name, cookie_payload(req), require_login=verify,
         **({"proxy_id": req.proxy_id} if req.proxy_id else {}))
     return LoginResult("cookie", bool(result.get("verified")))
 
