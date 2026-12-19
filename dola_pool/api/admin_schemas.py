@@ -1,6 +1,7 @@
 """管理面板请求模型。"""
 from typing import Literal
 
+import config
 from pydantic import BaseModel, Field
 
 from dola_pool.api.validation import SUPPORTED_DURATIONS
@@ -19,6 +20,12 @@ class TestGenRequest(BaseModel):
     video_count: Literal[1, 2] = 1
     # 参考图 URL 或 data: URL，与客户任务的 reference_images 同样校验、下载；测试结束即删除
     reference_images: list[str] = Field(default_factory=list)
+    delivery_policy: Literal["download", "link", "link_only"] | None = None
+    require_unwatermarked: bool | None = None
+    source_strategy: Literal[
+        "high_bitrate_preferred", "official_download_preferred", "high_bitrate_only", "official_download_only"
+    ] | None = None
+    allow_source_fallback: bool | None = None
     # 号处于风控/限流暂停/没绑代理等状态时，先返回提醒；确认后带 force=true 再发
     force: bool = False
 
@@ -75,6 +82,22 @@ class StoragePatch(BaseModel):
 class Work15Patch(BaseModel):
     enabled: bool
     concurrency: int | None = Field(None, ge=1, le=work_reply.MAX_CONCURRENCY)
+
+
+class ReferenceThumbPatch(BaseModel):
+    """参考图缩略图留存张数：0 = 不存缩略图，最多 30 张且不超过上传上限。"""
+    thumb_count: int = Field(..., strict=True, ge=0, le=config.REFERENCE_THUMB_MAX)
+
+
+class DeliverySettingsPatch(BaseModel):
+    """视频交付策略设置：全局策略、豆包专属覆盖、来源策略、无水印校验与来源回退开关。"""
+    video_delivery: Literal["download", "link", "link_only"] | None = None
+    doubao_video_delivery: Literal["", "download", "link", "link_only"] | None = None
+    doubao_require_unwatermarked: bool | None = None
+    doubao_source_strategy: Literal[
+        "high_bitrate_preferred", "official_download_preferred", "high_bitrate_only", "official_download_only"
+    ] | None = None
+    doubao_allow_source_fallback: bool | None = None
 
 
 class ResponderPatch(BaseModel):
@@ -219,6 +242,7 @@ class AccountAdd(LoginRequest):
 class LoginAnswer(BaseModel):
     challenge_id: str = Field(..., min_length=1, max_length=64)
     code: str = Field("", max_length=16)
+    age_confirmed: bool = Field(False, strict=True)
 
 
 AppleLoginAnswer = LoginAnswer

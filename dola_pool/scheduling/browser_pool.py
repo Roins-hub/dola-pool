@@ -19,6 +19,7 @@ from dola_pool.automation.video_worker_ui import (
     LoginExpiredError,
     RiskControlError,
     SendFailedError,
+    SubmissionUnconfirmedError,
     generate_video,
     resume_video,
 )
@@ -27,6 +28,7 @@ from dola_pool.dialogue import dola_responder, failure_text, upstream_error
 from dola_pool.dialogue.generation_errors import (
     AIAccountUnavailableError,
     CreditError,
+    OfficialDeliveryError,
     PreSubmissionParametersError,
     PreSubmissionUploadError,
     RegionRestrictedError,
@@ -277,6 +279,10 @@ class BrowserPool:
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS usage (account TEXT, day TEXT, used INTEGER, "
             "PRIMARY KEY(account, day))"
+        )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS quota_claims ("
+            "task_id TEXT PRIMARY KEY, account TEXT, cost INTEGER, claimed_at REAL)"
         )
         self._conn.execute(
             """
@@ -1655,6 +1661,8 @@ class BrowserPool:
     async def generate_work_pair(self, prompt: str, ratio: str, model: str, *, on_poll=None, on_wait=None,
                                  reference_image_paths: list[str] | None = None,
                                  on_pair_state=None, pair_state: dict | None = None, **dispatch) -> dict:
+        if dispatch.get("delivery_policy") == "link_only":
+            raise PreSubmissionParametersError("仅直链模式不支持 30 秒分段拼接")
         """30 秒 = 两段 15 秒：第二段用第一段最后一帧做参考图「接着继续」，最后本地拼接。
 
         两段各是一次完整的 15 秒派单（换号、额度锁、失败处理都一样），一个号 7 天只能出
@@ -1886,46 +1894,142 @@ class BrowserPool:
         meta = self._meta(name)
         return bool(meta and meta["source"] == "cookie")
 
+    def refresh_doubao_download(self, account: str, vid: str, *,
+                                require_unwatermarked: bool | None = None,
+                                strict: bool = False,
+                                source_strategy: str | None = None,
+                                allow_source_fallback: bool | None = None,
+                                video_model: str = "",
+                                expected_source_kind: str | None = None) -> dict | None:
+        from dola_pool.generation.doubao_gen import refresh_download_source
+        state = self._pure_state(account)
+        if not state or self.site_of(account) != sites.DOUBAO:
+            return None
+        if not strict:
+            return refresh_download_source(state, self._proxy_url_for(account), vid)
+        meta = self._meta(account)
+        setting = None
+        if meta is not None and "no_watermark" in meta.keys() and meta["no_watermark"] is not None:
+            setting = bool(meta["no_watermark"])
+        extra = {}
+        if source_strategy:
+            extra["source_strategy"] = source_strategy
+        if allow_source_fallback is not None:
+            extra["allow_source_fallback"] = allow_source_fallback
+        if video_model:
+            extra["video_model"] = video_model
+        if expected_source_kind:
+            extra["expected_source_kind"] = expected_source_kind
+        return refresh_download_source(
+            state, self._proxy_url_for(account), vid,
+            require_unwatermarked=bool(require_unwatermarked),
+            account_setting=setting, strict=True, **extra,
+        )
+
     def fetch_conversation_video(self, account: str, conversation_id: str, *, reference_count: int = 0,
-                                 duration: int | None = None, ratio: str | None = None) -> dict:
-        """超时任务自动取回：用该号（含它的代理）查一次已有会话，出片了就下载。线程里调用。"""
+                                 duration: int | None = None, ratio: str | None = None,
+                                 delivery_policy: str | None = None,
+                                 require_unwatermarked: bool | None = None,
+                                 source_strategy: str | None = None,
+                                 allow_source_fallback: bool | None = None,
+                                 expected_vid: str | None = None) -> dict:
+        """超时任务自动取回：用该号（含它的代理）查一次已有会话，出片后按任务交付策略交付。线程里调用。"""
         state = self._pure_state(account)
         if state is None:
             raise RuntimeError(f"{account} 不是纯 API 账号，无法自动取回")
         if self.site_of(account) == sites.DOUBAO:
             from dola_pool.generation.doubao_gen import fetch_conversation_video as fetch_doubao
+            extra = {}
+            if source_strategy:
+                extra["source_strategy"] = source_strategy
+            if allow_source_fallback is not None:
+                extra["allow_source_fallback"] = allow_source_fallback
             return fetch_doubao(state, conversation_id, proxy=self._proxy_url_for(account),
                                 output_dir=config.DOWNLOAD_DIR, reference_count=reference_count,
-                                duration=duration, ratio=ratio)
+                                duration=duration, ratio=ratio,
+                                delivery_policy=delivery_policy,
+                                require_unwatermarked=require_unwatermarked,
+                                account=account, expected_vid=expected_vid, **extra)
+        if delivery_policy == "link_only":
+            raise PreSubmissionParametersError("仅直链模式目前仅支持豆包官方直链来源")
         from dola_pool.generation.pure_api_gen import fetch_conversation_video
         return fetch_conversation_video(state, conversation_id,
                                         proxy=self._proxy_url_for(account),
                                         output_dir=config.DOWNLOAD_DIR)
 
     def claim_recovered(self, account: str, model: str, duration: int | None,
-                        result: dict | None = None) -> int:
-        """取回成功按正常出片记账（上游已经扣了这个号的额度）。事件循环线程里调用。"""
+                        result: dict | None = None, *, task_id: str | None = None) -> int:
+        """取回成功按正常出片记账（带 task_id 时通过 quota_claims 账本跨库幂等）。"""
         if not sites.is_doubao_model(model) and is_work_request(model, duration, (result or {}).get("execution_mode", "auto")):
             submitted = float((result or {}).get("submitted_at") or time.time())
             meta = self._meta(account)
             until = max(submitted + WORK_QUOTA_SECONDS, float(meta["work_blocked_until"] or 0) if meta else 0)
             self._mark_work_blocked(account, until, WORK_QUOTA_NOTE + "（超时原会话已出片）")
             return 0
+        claim_id = str(task_id or (result or {}).get("task_id") or "").strip()
         cost = self._duration_cost(model or "", int(duration or 0))
+        if claim_id:
+            quoted = int((result or {}).get("credits_used") or 0)
+            segments = int((result or {}).get("pair_segments_charged") or 0)
+            charge = (cost * segments if segments > 1 and cost else cost) or quoted or 1
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self._conn.execute(
+                    "INSERT OR IGNORE INTO quota_claims (task_id, account, cost, claimed_at) VALUES (?, ?, ?, ?)",
+                    (claim_id, account, charge, time.time()),
+                )
+                if cur.rowcount == 0:
+                    self._conn.execute("COMMIT")
+                    return 0
+                if getattr(self._claim, "__func__", None) is BrowserPool._claim and getattr(self._claim, "__self__", None) is self:
+                    self._conn.execute(
+                        "INSERT INTO usage(account, day, used) VALUES (?,?,?) "
+                        "ON CONFLICT(account, day) DO UPDATE SET used=used+?",
+                        (account, usage_day(), charge, charge),
+                    )
+                else:
+                    self._claim(account, charge)
+                if self._conn.in_transaction:
+                    self._conn.execute("COMMIT")
+                return charge
+            except Exception:
+                try:
+                    if self._conn.in_transaction:
+                        self._conn.execute("ROLLBACK")
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
         return self._claim_for(account, cost, result or {})
 
     async def fetch_work_conversation_video(self, account: str, conversation_id: str, *,
                                             model="seedance-2.0", duration=WORK_DURATION, video_count=1,
-                                            reference_count=0, ratio=None) -> dict:
+                                            reference_count=0, ratio=None,
+                                            delivery_policy: str | None = None,
+                                            require_unwatermarked: bool | None = None,
+                                            source_strategy: str | None = None,
+                                            allow_source_fallback: bool | None = None,
+                                            expected_vid: str | None = None) -> dict:
         """恢复查询与生成共用全局并发和账号锁，浏览器名额由 worker 管理。"""
         from dola_pool.automation.video_worker_agent import fetch_work_conversation_video
         async with self.semaphore:
             async with self._use_account(account, "recovering"):
                 self._phases[account] = "只读检查超时原会话"
+                extra = {}
+                if delivery_policy is not None:
+                    extra["delivery_policy"] = delivery_policy
+                if require_unwatermarked is not None:
+                    extra["require_unwatermarked"] = require_unwatermarked
+                if source_strategy:
+                    extra["source_strategy"] = source_strategy
+                if allow_source_fallback is not None:
+                    extra["allow_source_fallback"] = allow_source_fallback
+                if expected_vid:
+                    extra["expected_vid"] = str(expected_vid).strip()
                 return await self._web_playable(await fetch_work_conversation_video(
                     account, conversation_id, model=model, duration=duration, video_count=video_count,
                     **({"ratio": ratio} if ratio else {}),
-                    **({"reference_count": reference_count} if reference_count else {})))
+                    **({"reference_count": reference_count} if reference_count else {}),
+                    **extra))
 
     def is_pure_account(self, name: str) -> bool:
         """这个号能不能走纯 API（cookie 来源 + 有 cookie_state.json）。
@@ -1942,7 +2046,8 @@ class BrowserPool:
     async def _generate_effective(self, account, prompt, ratio, duration, model, *,
                                   on_conversation_id, on_poll, on_balance,
                                   reference_image_paths, on_retry=None, work_mode=False, video_count=1,
-                                  execution_mode="auto"):
+                                  execution_mode="auto", delivery_policy=None, require_unwatermarked=None,
+                                  source_strategy=None, allow_source_fallback=None):
         """cookie 账号走纯 API；失败直接抛出真实原因（不再回退浏览器）。
 
         浏览器 profile 对 cookie 号不可靠（导入的浏览器会话常显示已登出），
@@ -1978,6 +2083,15 @@ class BrowserPool:
                 raise RuntimeError(f"{account} 缺少可用的 cookie_state.json")
             if not work_mode:
                 from dola_pool.generation.doubao_gen import generate_doubao_video
+                extra = {}
+                if delivery_policy is not None:
+                    extra["delivery_policy"] = delivery_policy
+                if require_unwatermarked is not None:
+                    extra["require_unwatermarked"] = require_unwatermarked
+                if source_strategy:
+                    extra["source_strategy"] = source_strategy
+                if allow_source_fallback is not None:
+                    extra["allow_source_fallback"] = allow_source_fallback
                 result = await asyncio.to_thread(
                     generate_doubao_video,
                     account=account, prompt=prompt, ratio=ratio, duration=duration,
@@ -1986,12 +2100,15 @@ class BrowserPool:
                     on_conversation_id=on_conversation_id, on_poll=on_poll,
                     on_balance=on_balance,
                     reference_image_paths=reference_image_paths,
+                    **extra,
                 )
                 if result.get("validation_error"):
                     from dola_pool.dialogue.generation_errors import WorkVideoMismatchError
                     self._claim_for(account, self._duration_cost(model, duration), result)
                     raise WorkVideoMismatchError(result["validation_error"], await self._web_playable(result))
                 return await self._web_playable(result)
+        if delivery_policy == "link_only" and site != sites.DOUBAO:
+            raise PreSubmissionParametersError("仅直链模式目前仅支持豆包官方直链来源")
         pure_cookie = (pure_state is not None and self._is_cookie_source(account)
                        and not is_cloak_cookie_account(account))
         if work_mode and pure_cookie and site != sites.DOUBAO:
@@ -1999,9 +2116,19 @@ class BrowserPool:
         if work_mode:
             # Dola 工作模式使用独立的 7 天额度；豆包沿用自己的套餐和额度。
             from dola_pool.automation.video_worker_agent import generate_work_video
+            extra = {}
+            if delivery_policy is not None:
+                extra["delivery_policy"] = delivery_policy
+            if require_unwatermarked is not None:
+                extra["require_unwatermarked"] = require_unwatermarked
+            if source_strategy:
+                extra["source_strategy"] = source_strategy
+            if allow_source_fallback is not None:
+                extra["allow_source_fallback"] = allow_source_fallback
             result = await generate_work_video(
                 account, prompt, ratio, on_conversation_id=on_conversation_id, on_poll=on_poll,
-                reference_image_paths=reference_image_paths, duration=duration, model=model, video_count=video_count)
+                reference_image_paths=reference_image_paths, duration=duration, model=model,
+                video_count=video_count, **extra)
             if site == sites.DOLA:
                 self._mark_work_blocked(account, None, WORK_QUOTA_NOTE)
             if result.get("duration_error") or result.get("validation_error"):
@@ -2095,7 +2222,11 @@ class BrowserPool:
     async def test_generate(self, account: str, prompt: str, ratio: str | None = None,
                             duration: int = 10, model: str = "seedance-2.0-fast",
                             on_poll=None, on_conversation_id=None, execution_mode="auto", video_count=1,
-                            reference_image_paths: list[str] | None = None) -> dict:
+                            reference_image_paths: list[str] | None = None,
+                            delivery_policy: str | None = None,
+                            require_unwatermarked: bool | None = None,
+                            source_strategy: str | None = None,
+                            allow_source_fallback: bool | None = None) -> dict:
         """账号级测试出片：强制用指定账号生成一条，返回成功/失败与成品 URL。
 
         不经过号池选号调度（跳过 _schedulable / 每日上限等），只验证该号本身能否出片。
@@ -2118,6 +2249,15 @@ class BrowserPool:
                 self._set_credit_balance(account, balance, source)
 
             try:
+                extra_delivery = {}
+                if delivery_policy is not None:
+                    extra_delivery["delivery_policy"] = delivery_policy
+                if require_unwatermarked is not None:
+                    extra_delivery["require_unwatermarked"] = require_unwatermarked
+                if source_strategy:
+                    extra_delivery["source_strategy"] = source_strategy
+                if allow_source_fallback is not None:
+                    extra_delivery["allow_source_fallback"] = allow_source_fallback
                 result = await self._generate_effective(
                     account, prompt, ratio, duration, model,
                     on_conversation_id=on_conversation_id, on_poll=on_poll, on_balance=on_balance,
@@ -2125,6 +2265,7 @@ class BrowserPool:
                     work_mode=using_work,
                     video_count=video_count,
                     execution_mode=execution_mode,
+                    **extra_delivery,
                 )
                 local = result.get("local_path")
                 linked = result.get("delivery") == "link" and result.get("video_url")
@@ -2150,6 +2291,10 @@ class BrowserPool:
                 }
             except (PreSubmissionUploadError, PreSubmissionParametersError) as exc:
                 return {"ok": False, "account": account, "error": str(exc), **upstream_error.failure_fields(exc)}   # 没发出去，不是超时
+            except SubmissionUnconfirmedError as exc:
+                return {"ok": False, "account": account, "error": str(exc),
+                        "submission_unconfirmed": True, "recoverable": False,
+                        **upstream_error.failure_fields(exc)}
             except TimeoutError as exc:
                 if weekly:
                     self.note_work_suspect(account)
@@ -2177,6 +2322,18 @@ class BrowserPool:
             except DoubaoQuotaError as exc:
                 self._mark_daily_limit(account, str(exc), until=quota_recover_at(str(exc)))
                 return {"ok": False, "account": account, "error": str(exc)[:300], **upstream_error.failure_fields(exc)}
+            except OfficialDeliveryError as exc:
+                if not exc.quota_claimed and not weekly:
+                    self._claim_for(account, cost, {"doubao_paid": exc.doubao_paid})
+                    exc.quota_claimed = True
+                self._conn.execute(
+                    "UPDATE accounts_meta SET last_used_at=? WHERE name=?",
+                    (time.time(), account))
+                if exc.no_watermark_setting is not None:
+                    self._conn.execute("UPDATE accounts_meta SET no_watermark=? WHERE name=?",
+                                       (1 if exc.no_watermark_setting else 0, account))
+                self._conn.commit()
+                return {**exc.public_result(), "account": account}
             except Exception as exc:
                 from dola_pool.dialogue.generation_errors import WorkVideoMismatchError
                 if isinstance(exc, WorkVideoMismatchError):
@@ -2473,7 +2630,11 @@ class BrowserPool:
                              attempt_timeout: float | None = None, on_dispatch=None,
                              on_attempt_end=None, on_pair_state=None, pair_state=None,
                              excluded_accounts: set[str] | None = None, work_context=False,
-                             _ai_retry_state=None, _on_ai_switch=None, execution_mode="auto", video_count=1) -> dict:
+                             _ai_retry_state=None, _on_ai_switch=None, execution_mode="auto", video_count=1,
+                             delivery_policy: str | None = None,
+                             require_unwatermarked: bool | None = None,
+                             source_strategy: str | None = None,
+                             allow_source_fallback: bool | None = None) -> dict:
         """挑一个可调度且空闲的号出片；失败自动换号重试（最多 max_attempts 次）。
 
         2.0 的 30 秒（工作模式开着时）交给 generate_work_pair：两段 15 秒各走一遍这里。
@@ -2490,6 +2651,13 @@ class BrowserPool:
         - max_attempts <= 0 表示不限次数：在 deadline（任务总时限）之前一轮轮换号重试，
           到点仍未出片才判失败。
         """
+        if delivery_policy == "link_only":
+            if not sites.is_doubao_model(model):
+                raise PreSubmissionParametersError("仅直链模式目前仅支持豆包官方直链来源")
+            if int(video_count or 1) > 1:
+                raise PreSubmissionParametersError("仅直链模式不支持多条视频批量交付")
+            if uses_work_pair(model, duration, execution_mode):
+                raise PreSubmissionParametersError("仅直链模式不支持 30 秒分段拼接")
         if uses_work_pair(model, duration, execution_mode) or pair_state and is_work_request(model, duration, execution_mode) and int(duration) == 30:
             return await self.generate_work_pair(
                 prompt, ratio, model, on_conversation_id=on_conversation_id, on_poll=on_poll,
@@ -2737,6 +2905,15 @@ class BrowserPool:
                                         asyncio.get_running_loop().time() + config.PREPARE_TIMEOUT)
                             try:
                                 async with preparation:
+                                    extra_delivery = {}
+                                    if delivery_policy is not None:
+                                        extra_delivery["delivery_policy"] = delivery_policy
+                                    if require_unwatermarked is not None:
+                                        extra_delivery["require_unwatermarked"] = require_unwatermarked
+                                    if source_strategy:
+                                        extra_delivery["source_strategy"] = source_strategy
+                                    if allow_source_fallback is not None:
+                                        extra_delivery["allow_source_fallback"] = allow_source_fallback
                                     # 服务停止时浏览器随之被关，这时的报错是中断，不能换号重提、不能记到账号头上
                                     result = await service_state.guard(self._generate_effective(
                                         account, prompt, ratio, duration, model=model,
@@ -2744,7 +2921,7 @@ class BrowserPool:
                                         on_balance=on_balance,
                                         reference_image_paths=reference_image_paths,
                                         on_retry=restarted, work_mode=account_work, video_count=video_count,
-                                        execution_mode=execution_mode))
+                                        execution_mode=execution_mode, **extra_delivery))
                             except TimeoutError:
                                 if preparation.expired():
                                     raise TimeoutError(
@@ -2830,6 +3007,15 @@ class BrowserPool:
                                 (time.time() + COOLDOWN_SEC, account))
                             self._conn.commit()
                             last_err = e
+                        except SubmissionUnconfirmedError as e:
+                            # The request may have been accepted even though no conversation ID
+                            # was observed. Never replay it through CloakBrowser or another account.
+                            self._conn.execute(
+                                "UPDATE accounts_meta SET last_used_at=? WHERE name=?",
+                                (time.time(), account))
+                            self._conn.commit()
+                            print(f"[pool] {account} 提交结果未确认，停止当前任务的所有自动重试: {e}", flush=True)
+                            raise
                         except RiskControlError as e:
                             message = str(e)
                             # 浏览器提交路径也可能直接返回 710022002；它属于出口/账号
@@ -2861,6 +3047,19 @@ class BrowserPool:
                             creation_retries += 1
                             say(f"{account} 未进入视频创作，暂停派发并检查其他账号（{creation_retries}/2）")
                             last_err = e
+                        except OfficialDeliveryError as e:
+                            attempt_error = e
+                            if not e.quota_claimed and not work_job:
+                                self._claim_for(account, cost, {"doubao_paid": e.doubao_paid})
+                                e.quota_claimed = True
+                            self._conn.execute(
+                                "UPDATE accounts_meta SET last_used_at=? WHERE name=?",
+                                (time.time(), account))
+                            if e.no_watermark_setting is not None:
+                                self._conn.execute("UPDATE accounts_meta SET no_watermark=? WHERE name=?",
+                                                   (1 if e.no_watermark_setting else 0, account))
+                            self._conn.commit()
+                            raise
                         except UpstreamReplyError as e:
                             attempt_error = e
                             if not e.allow_account_retry:

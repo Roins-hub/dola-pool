@@ -109,6 +109,23 @@ def _init_schema(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         """
+        CREATE TABLE IF NOT EXISTS account_login_environment (
+            account TEXT PRIMARY KEY,
+            site TEXT NOT NULL DEFAULT '',
+            method TEXT NOT NULL DEFAULT '',
+            browser TEXT NOT NULL DEFAULT '',
+            login_proxy_id TEXT,
+            login_proxy_name TEXT NOT NULL DEFAULT '',
+            login_proxy_protocol TEXT NOT NULL DEFAULT '',
+            login_proxy_mode TEXT NOT NULL DEFAULT '',
+            login_proxy_source TEXT NOT NULL DEFAULT '',
+            logged_in_at REAL NOT NULL DEFAULT 0,
+            current_proxy_changed_at REAL NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute(
+        """
         CREATE TABLE IF NOT EXISTS proxy_sessions (
             account TEXT PRIMARY KEY,
             proxy_id TEXT,
@@ -451,6 +468,7 @@ def forget_account(account: str) -> None:
     try:
         conn.execute("DELETE FROM account_proxy WHERE account=?", (account,))
         conn.execute("DELETE FROM proxy_sessions WHERE account=?", (account,))
+        conn.execute("DELETE FROM account_login_environment WHERE account=?", (account,))
         conn.commit()
     finally:
         conn.close()
@@ -462,6 +480,7 @@ def rename_account(old: str, new: str) -> None:
     try:
         conn.execute("UPDATE account_proxy SET account=? WHERE account=?", (new, old))
         conn.execute("UPDATE proxy_sessions SET account=? WHERE account=?", (new, old))
+        conn.execute("UPDATE account_login_environment SET account=? WHERE account=?", (new, old))
         conn.commit()
     finally:
         conn.close()
@@ -493,9 +512,114 @@ def set_account_proxy(account: str, proxy_id: str | None):
             conn.execute(
                 "DELETE FROM proxy_sessions WHERE account=?", (account,)
             )
+        if conn.execute("SELECT 1 FROM account_login_environment WHERE account=?", (account,)).fetchone():
+            conn.execute(
+                """UPDATE account_login_environment SET current_proxy_changed_at=?
+                   WHERE account=?""",
+                (time.time(), account),
+            )
         conn.commit()
     finally:
         conn.close()
+
+
+def record_login_environment(account: str, *, site: str, method: str, browser: str,
+                             proxy_id: str | None = None, proxy_name: str = "",
+                             proxy_protocol: str = "", proxy_mode: str = "",
+                             proxy_source: str = "unknown", logged_in_at: float | None = None):
+    """Save a non-secret login environment snapshot and current binding state."""
+    conn = _connect()
+    try:
+        now = logged_in_at if logged_in_at is not None else time.time()
+        row = conn.execute(
+            "SELECT proxy_id FROM account_proxy WHERE account=?", (account,)
+        ).fetchone()
+        current_proxy_id = row["proxy_id"] if row else None
+        conn.execute(
+            """INSERT INTO account_login_environment (
+                   account,site,method,browser,login_proxy_id,login_proxy_name,
+                   login_proxy_protocol,login_proxy_mode,login_proxy_source,logged_in_at,
+                   current_proxy_changed_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(account) DO UPDATE SET
+                   site=excluded.site, method=excluded.method, browser=excluded.browser,
+                   login_proxy_id=excluded.login_proxy_id,
+                   login_proxy_name=excluded.login_proxy_name,
+                   login_proxy_protocol=excluded.login_proxy_protocol,
+                   login_proxy_mode=excluded.login_proxy_mode,
+                   login_proxy_source=excluded.login_proxy_source,
+                   logged_in_at=excluded.logged_in_at,
+                   current_proxy_changed_at=excluded.current_proxy_changed_at""",
+            (account, site, method, browser, proxy_id, proxy_name, proxy_protocol,
+             proxy_mode, proxy_source, now,
+             now if proxy_source != "unknown" and current_proxy_id != proxy_id else 0),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def login_environment_snapshot(accounts: list[str]) -> dict[str, dict]:
+    """Bulk read login snapshot and current proxy labels without credentials."""
+    names = list(dict.fromkeys(str(name) for name in accounts if name))
+    if not names:
+        return {}
+    conn = _connect()
+    try:
+        placeholders = ",".join("?" for _ in names)
+        rows = conn.execute(
+            f"""SELECT e.*, cur.id AS current_proxy_id, cur.name AS current_proxy_name,
+                       cur.protocol AS current_proxy_protocol, cur.mode AS current_proxy_mode,
+                       CASE WHEN ap.account IS NULL THEN 0 ELSE 1 END AS has_current_binding
+                FROM account_login_environment e
+                LEFT JOIN account_proxy ap ON ap.account=e.account
+                LEFT JOIN proxies cur ON cur.id=ap.proxy_id
+                WHERE e.account IN ({placeholders})""", names
+        ).fetchall()
+        result = {name: {"login_recorded": False, "login_proxy_source": "unknown",
+                         "current_proxy_changed_at": None} for name in names}
+        for row in rows:
+            item = dict(row)
+            login_proxy_id = item.pop("login_proxy_id", None)
+            current_proxy_id = item.pop("current_proxy_id", None)
+            item["login_recorded"] = bool(item.get("logged_in_at"))
+            item["proxy_changed_since_login"] = (
+                login_proxy_id != current_proxy_id
+                if item["login_proxy_source"] != "unknown" else None
+            )
+            if not item["has_current_binding"]:
+                item.update(current_proxy_name="默认代理", current_proxy_protocol="",
+                            current_proxy_mode="default")
+            elif not item["current_proxy_name"]:
+                item.update(current_proxy_name="代理已删除或停用",
+                            current_proxy_protocol="", current_proxy_mode="unavailable")
+            result[item["account"]] = item
+        return result
+    finally:
+        conn.close()
+
+
+def proxy_snapshot_for(account: str, *, proxy_url: str | None = None) -> dict:
+    """Return non-secret proxy identity, without the dynamic session or credentials."""
+    info = get_account_proxy(account)
+    if info:
+        return {"proxy_id": info.get("id"), "proxy_name": info.get("name", ""),
+                "proxy_protocol": info.get("protocol", ""),
+                "proxy_mode": info.get("mode", "static"), "proxy_source": "bound"}
+    if binding_disabled(account):
+        return {"proxy_id": None, "proxy_name": "代理已停用", "proxy_protocol": "",
+                "proxy_mode": "unavailable", "proxy_source": "bound-unavailable"}
+    raw = proxy_url
+    if raw is None:
+        raw = config.PROXY or ""
+    raw = str(raw or "").strip()
+    if raw == "":
+        return {"proxy_id": None, "proxy_name": "直连", "proxy_protocol": "",
+                "proxy_mode": "direct", "proxy_source": "direct"}
+    parts = urlsplit(raw if "://" in raw else "http://" + raw)
+    scheme = parts.scheme.lower() if parts.scheme.lower() in {"http", "https", "socks5", "socks5h"} else "unknown"
+    return {"proxy_id": None, "proxy_name": "默认代理", "proxy_protocol": scheme,
+            "proxy_mode": "default", "proxy_source": "default"}
 
 
 # ===== 动态代理：session（=出口 IP）管理 =====

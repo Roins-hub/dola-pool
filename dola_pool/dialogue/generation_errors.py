@@ -73,6 +73,101 @@ class WorkVideoMismatchError(UpstreamReplyError):
         super().__init__("成片参数不符", reply, generation_started=True, allow_account_retry=False)
 
 
+class OfficialDeliveryError(UpstreamReplyError):
+    """视频已生成，但官方直链未满足仅直链或无水印要求。
+
+    保留原任务、视频标识与会话信息；调用方不得下载完整视频、换号或重新提交生成，
+    且对已出片任务只记账一次。
+    """
+    def __init__(self, reply, *, delivery_status="link_unavailable", watermark_status="unknown",
+                 watermark_reason="", source_origin="doubao_official_download",
+                 account="", conversation_id="", doubao_download_vid="",
+                 video_duration=None, video_size=None, video_width=None, video_height=None,
+                 video_codec="", video_bitrate=None, video_bitrate_estimated=0,
+                 video_link="", link_expires_at=None, video_model="",
+                 no_watermark_setting=None, doubao_paid=False, validation_error="",
+                 source_strategy="", allow_source_fallback=0,
+                 source_fallback_used=0, source_fallback_reason=""):
+        self.delivery_status = delivery_status
+        self.watermark_status = watermark_status
+        self.watermark_reason = watermark_reason
+        self.source_origin = source_origin
+        self.account = account
+        self.conversation_id = conversation_id
+        self.doubao_download_vid = doubao_download_vid
+        self.video_duration = video_duration
+        self.video_size = video_size
+        self.video_width = video_width
+        self.video_height = video_height
+        self.video_codec = video_codec
+        self.video_bitrate = video_bitrate
+        self.video_bitrate_estimated = int(bool(video_bitrate_estimated))
+        self.video_link = video_link
+        self.link_expires_at = link_expires_at
+        self.video_model = video_model
+        self.no_watermark_setting = no_watermark_setting
+        self.doubao_paid = bool(doubao_paid)
+        self.validation_error = validation_error
+        self.source_strategy = str(source_strategy or "")
+        self.allow_source_fallback = int(bool(allow_source_fallback))
+        self.source_fallback_used = int(bool(source_fallback_used))
+        self.source_fallback_reason = str(source_fallback_reason or "")
+        self.quota_claimed = False
+        super().__init__("直链交付未满足", reply, generation_started=True, allow_account_retry=False)
+
+    def internal_fields(self) -> dict:
+        """写入任务库（SQLite）保留的元数据，用于人工取回；对外响应必须剔除敏感字段。"""
+        fields = {
+            "delivery_status": self.delivery_status,
+            "watermark_status": self.watermark_status,
+            "watermark_reason": self.watermark_reason,
+            "source_origin": self.source_origin,
+        }
+        for key, value in (
+            ("account", self.account),
+            ("conversation_id", self.conversation_id),
+            ("doubao_download_vid", self.doubao_download_vid),
+            ("video_duration", self.video_duration),
+            ("video_size", self.video_size),
+            ("video_width", self.video_width),
+            ("video_height", self.video_height),
+            ("video_codec", self.video_codec),
+            ("video_bitrate", self.video_bitrate),
+            ("video_link", self.video_link),
+            ("video_link_expires_at", self.link_expires_at),
+            ("video_model", self.video_model),
+            ("source_strategy", self.source_strategy),
+            ("source_fallback_reason", self.source_fallback_reason),
+        ):
+            if value not in (None, ""):
+                fields[key] = value
+        if self.source_strategy:
+            fields["allow_source_fallback"] = self.allow_source_fallback
+            fields["source_fallback_used"] = self.source_fallback_used
+        if self.video_bitrate is not None:
+            fields["video_bitrate_estimated"] = self.video_bitrate_estimated
+        if self.validation_error:
+            fields["validation_status"] = "failed"
+            fields["validation_error"] = self.validation_error
+        if self.quota_claimed:
+            fields["quota_claimed"] = 1
+            fields["quota_claim_state"] = "completed"
+        return fields
+
+    def public_result(self) -> dict:
+        """供内存/测试任务返回的结构化结果（含内部字段供 server 落库，API 层会再次脱敏）。"""
+        return {
+            "ok": False,
+            "delivery_policy": "link_only",
+            "delivery": "none",
+            "local_path": "",
+            "error": str(self),
+            **self.internal_fields(),
+            "has_official_vid": bool(self.doubao_download_vid),
+            "quota_claimed": bool(self.quota_claimed),
+        }
+
+
 def portrait_refusal(error) -> bool:
     """dola 以「肖像保护」拒绝、且确认还没开始生成：可以换号重提（不会重复出片）。"""
     if not isinstance(error, UpstreamReplyError):

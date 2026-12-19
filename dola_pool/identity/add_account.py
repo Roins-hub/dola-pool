@@ -34,10 +34,12 @@ def totp(secret: str, period: int = 30, digits: int = 6) -> str:
     return str(code).zfill(digits)
 
 
-async def google_login(g, email: str, password: str, secret: str):
-    """状态机跑完 Google 登录：选账号/邮箱/密码/2FA/授权同意页/年龄确认，直到离开 accounts.google.com。"""
+async def google_login(g, email: str, password: str, secret: str, control=None):
+    """状态机跑完 Google 登录：选账号/邮箱/密码/2FA/授权同意页，直到离开 accounts.google.com。"""
     for step in range(20):
-        await g.wait_for_timeout(2500)
+        await asyncio.sleep(2.5)
+        if g.is_closed():
+            return
         if not _google_page(g.url):
             print("[google] 已离开 Google 域（OAuth 回跳）", flush=True)
             return
@@ -51,6 +53,8 @@ async def google_login(g, email: str, password: str, secret: str):
         # 2) 邮箱页：Google 在跳转过渡时会保留一个隐藏的 identifierId，必须只处理可见输入框。
         identifier = g.locator("#identifierId").first
         if await identifier.count() and await identifier.is_visible():
+            if control:
+                control.stage("正在提交 Google 邮箱")
             await identifier.fill(email)
             # Google 新版页面偶尔有过渡层拦截鼠标，DOM click 可安全触发同一提交事件。
             await g.locator("#identifierNext").evaluate("e => e.click()")
@@ -60,6 +64,8 @@ async def google_login(g, email: str, password: str, secret: str):
         # 3) 密码页
         pwd = g.locator('input[name="Passwd"]').first
         if await pwd.count() and await pwd.is_visible():
+            if control:
+                control.stage("正在验证 Google 账号")
             await g.wait_for_timeout(600)
             await pwd.fill(password)
             await g.locator("#passwordNext").evaluate("e => e.click()")
@@ -75,6 +81,8 @@ async def google_login(g, email: str, password: str, secret: str):
             try:
                 loc = g.locator(sel).first
                 if await loc.count() and await loc.is_visible():
+                    if control:
+                        control.stage("正在等待 Google 授权回跳")
                     await loc.click(timeout=3000)
                     print(f"[google] 同意页 → 点击 {sel}", flush=True)
                     clicked = True
@@ -85,29 +93,127 @@ async def google_login(g, email: str, password: str, secret: str):
             continue
         # 5) 2FA 页
         if await g.locator('input[type="tel"]').count():
+            if control:
+                control.stage("正在进行 Google 两步验证")
             if not secret:
                 raise RuntimeError("Google 要求两步验证，但未提供 TOTP 密钥")
             code = totp(secret)
             await g.fill('input[type="tel"]', code)
             await g.click("#totpNext")
             continue
-        # 6) dola 年龄确认弹窗（18+）——JS 直接派发点击，绕过选择器匹配问题
-        if await g.locator("text=18").count():
-            ok = await g.evaluate("""() => {
-                const els = [...document.querySelectorAll('button, [role="button"], div, span')];
-                const t = els.find(e => (e.textContent || '').trim() === 'OK' && e.childElementCount === 0);
-                if (t) { t.click(); return true; }
-                return false;
-            }""")
-            print(f"[dola] 年龄确认 → JS click OK = {ok}", flush=True)
-            await g.wait_for_timeout(1500)
-            continue
-    if _google_page(g.url):
+    if not g.is_closed() and _google_page(g.url):
         raise RuntimeError("Google 登录未完成，请检查账号是否需要额外确认")
 
 
+# 只识别 Dola 官方页面上的明确年龄声明。不得在聊天正文、Google 页面
+# 或没有肯定选项的弹窗中猜测按钮位置。返回原节点以便用户应答后复核。
+_AGE_BUTTON = r"""() => {
+    if (location.origin !== 'https://www.dola.com') return null;
+    const visible = el => el.getClientRects().length > 0 &&
+        !el.closest('[hidden],[aria-hidden=true],[inert]') &&
+        el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+    const text = el => (el.innerText || '').replace(/\s+/g, ' ').trim();
+    const title = /年齢を確認|年齢確認|确认(?:您|你)?的?年龄|年龄确认|確認(?:您|你)?的?年齡|年齡確認|(?:confirm|verify) your age|age (?:confirmation|verification)/i;
+    const adult = /18\s*(?:歳以上|岁(?:或以上|以上)|周岁|歲(?:或以上|以上)|週歲|\+|years? (?:old|of age)|or older)|(?:at least|over|年满|年滿)\s*18/i;
+    const yes = /^(?:OK|Yes|Yes,? I am|I am (?:at least )?18(?: or older|\+)|Confirm|はい|はい、そうです|(?:はい、)?18歳以上です|確認する|是|是的|确认|确定|確認|確定|我已年[满滿]\s*18\s*(?:周岁|週歲|岁|歲))[.!。！]?$/i;
+    const selector = '[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog,.semi-modal,.arco-modal,[class*="modal" i],[class*="dialog" i]';
+    const dialogs = [...document.querySelectorAll(selector)].filter(el => {
+        if (!visible(el) || el.closest('[contenteditable=true],article,[role=log]')) return false;
+        const s = text(el);
+        return s.length <= 450 && title.test(s) && adult.test(s) &&
+            !/(?:under\s*18|younger than\s*18|18\s*歳未満|未[满滿]\s*18)/i.test(s);
+    });
+    const inner = dialogs.filter(d => !dialogs.some(other => other !== d && d.contains(other) &&
+        other.querySelector('button,[role=button]')));
+    if (!inner.length) return null;
+    if (inner.length !== 1) return 'ambiguous';
+    const buttons = [...inner[0].querySelectorAll('button,[role=button]')].filter(b =>
+        visible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && yes.test(text(b)) &&
+        (!b.hasAttribute('aria-label') || yes.test(b.getAttribute('aria-label').trim())));
+    return buttons.length === 1 ? buttons[0] : 'missing';
+}"""
+
+
+async def _confirm_age(tab, button, control):
+    if control is None:
+        raise RuntimeError("Dola 要求本人确认年龄，请使用交互式登录")
+    control.update(cancellable=True)
+    try:
+        answer = await control.ask("age", "Dola 需要本人确认年龄", 180)
+    finally:
+        control.update(cancellable=False)
+    if answer != "age":
+        raise RuntimeError("未收到本人年龄确认")
+    control.stage("正在提交年龄确认", "verifying")
+    try:
+        # 等待期间可能发生重定向、弹窗重建或按钮含义变化，禁止复用旧确认。
+        same = await tab.evaluate("button => (" + _AGE_BUTTON + ")() === button", button)
+        if not same:
+            raise RuntimeError("dialog changed")
+        await button.click(timeout=4000)
+    except Exception:
+        raise RuntimeError("Dola 年龄确认页面已变化或按钮不可用，请重新检查登录状态") from None
+
+
+async def _wait_dola_session(context, control=None):
+    if control:
+        control.stage("Google 授权页已关闭或跳转，正在检查 Dola 登录状态", "verifying")
+    deadline = time.monotonic() + 180
+    submitted = False
+    blocked_since = None
+    blocked_reason = None
+    while time.monotonic() < deadline:
+        if not context.pages:
+            raise RuntimeError("登录窗口已关闭，未收到 Dola 登录确认")
+        blocked = None
+        for tab in list(context.pages):
+            if tab.is_closed() or urlsplit(tab.url).hostname != "www.dola.com":
+                continue
+            try:
+                handle = await tab.evaluate_handle(_AGE_BUTTON)
+            except Exception:
+                # OAuth 导航中的页面会短暂销毁执行上下文。
+                blocked = "Dola 授权回跳页面仍未就绪，请在官网检查登录状态"
+                continue
+            try:
+                button = handle.as_element()
+                if button is None and await handle.json_value() is None:
+                    continue
+                blocked = "Dola 要求确认年龄，但未找到唯一可用的肯定按钮，请在官网由本人确认"
+                if button is not None and not submitted:
+                    await _confirm_age(tab, button, control)
+                    submitted = True
+                    deadline = time.monotonic() + 60
+                    blocked_since = None
+                    control.stage("已点击确认，正在等待 Dola 登录结果", "verifying")
+                    break
+            finally:
+                try:
+                    await handle.dispose()
+                except Exception:
+                    pass  # 回跳已关闭窗口时句柄随页面一同销毁。
+        if blocked:
+            if blocked != blocked_reason or blocked_since is None:
+                blocked_since = time.monotonic()
+                blocked_reason = blocked
+            if time.monotonic() - blocked_since > 8:
+                if submitted:
+                    raise RuntimeError("确认后 Dola 仍未关闭年龄提示，请在官网检查，不会重复点击")
+                raise RuntimeError(blocked)
+        else:
+            blocked_since = None
+            if DOLA.signed_in(await context.cookies("https://www.dola.com")):
+                if control:
+                    control.stage("已验证 Dola 登录状态，正在保存账号", "saving")
+                return
+        await asyncio.sleep(1)
+    if submitted:
+        raise RuntimeError("年龄已确认，但 Dola 未返回登录状态，请在官网检查")
+    raise RuntimeError("3 分钟内未收到 Dola 登录确认，请检查授权回跳和官网提示")
+
+
 async def add_account_flow(account: str, email: str, password: str, secret: str,
-                           force_login: bool = False) -> bool:
+                           force_login: bool = False, *, control=None) -> bool:
     """完整加号流程；成功返回 True，任何失败抛 RuntimeError。"""
     proxy = await asyncio.to_thread(proxy_kwargs_for, account)
     with account_profile(account, allow_existing=True) as profile_dir:
@@ -132,6 +238,8 @@ async def add_account_flow(account: str, email: str, password: str, secret: str,
             except Exception:
                 await page.get_by_text("ログイン", exact=True).first.click(timeout=25000)
                 await google_opt.wait_for(state="visible", timeout=15000)
+            if control:
+                control.stage("正在打开 Google 授权页")
             await google_opt.click(timeout=10000)
 
             # Google 页可能在 popup 或当前 tab，轮询最多 25s 等它出现
@@ -151,17 +259,11 @@ async def add_account_flow(account: str, email: str, password: str, secret: str,
             if g is None:
                 raise RuntimeError("未跳转到 Google 登录页")
 
-            await google_login(g, email, password, secret)
-
-            # 等 dola 写入 sessionid（OAuth 回跳后）
-            for _ in range(60):
-                await page.wait_for_timeout(3000)
-                cookies = await context.cookies("https://www.dola.com")
-                if DOLA.signed_in(cookies):
-                    print(f"[{account}] ✓ 登录成功，sessionid 已写入", flush=True)
-                    await page.wait_for_timeout(3000)
-                    return True
-            raise RuntimeError("3 分钟内未收到 Dola 登录确认")
+            await google_login(g, email, password, secret, control)
+            await _wait_dola_session(context, control)
+            print(f"[{account}] ✓ 登录成功，sessionid 已写入", flush=True)
+            await asyncio.sleep(3)
+            return True
 
 
 async def main():

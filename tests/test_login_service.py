@@ -127,7 +127,7 @@ def test_legacy_cookie_selection_and_explicit_method_conflict():
     service = make_service(None)
     service.registry = default_registry()
     assert service.registry.resolve("dola", "cookie") is service.registry.resolve("doubao", "cookie")
-    cookies = '[{"domain":".doubao.com","name":"test","value":"dummy"}]'
+    cookies = '[{"domain":".doubao.com","name":"sessionid","value":"dummy"}]'
     req, provider = service.prepare(LoginRequest(name="old", cookies=cookies))
     assert req.site == "doubao" and provider.key == "cookie" and not provider.save_credentials
     with pytest.raises(ValueError):
@@ -164,3 +164,31 @@ def test_qr_refresh_control_and_cleanup():
             service.refresh_qr("qr1")
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("site", ["dola", "doubao"])
+def test_single_header_requires_explicit_site_and_keeps_only_one_account(site):
+    from dola_pool.identity.login.providers import cookie_payload, default_registry
+    service = make_service(None)
+    service.registry = default_registry()
+    raw = "Cookie: sessionid=test-only; language=zh"
+    req, _ = service.prepare(LoginRequest(name="sample", site=site, cookies=raw))
+    assert {item["domain"] for item in cookie_payload(req)} == {f".{site}.com"}
+    with pytest.raises(ValueError, match="平台"):
+        service.prepare(LoginRequest(name="sample", cookies=raw))
+    with pytest.raises(ValueError, match="一个账号"):
+        service.prepare(LoginRequest(name="sample", site=site, cookies=raw + "\n" + raw))
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_cookie_session_must_belong_to_selected_site(skip):
+    from dola_pool.identity.login.providers import default_registry
+    service = make_service(None)
+    service.registry = default_registry()
+    data = [{"domain": ".dola.com", "name": "lang", "value": "zh"},
+            {"domain": "example.invalid", "name": "sessionid", "value": "dummy"}]
+    for raw in ["language=zh", "sessionid=  ", json.dumps(data)]:
+        with pytest.raises(ValueError, match="sessionid"):
+            service.prepare(LoginRequest(name="sample", site="dola", cookies=raw, cookie_skip_verify=skip))
+    with pytest.raises(json.JSONDecodeError):
+        service.prepare(LoginRequest(name="sample", site="dola", cookies='[{"broken":'))

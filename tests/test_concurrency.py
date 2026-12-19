@@ -189,6 +189,8 @@ def test_health_hides_per_account_proxy_details(tmp_path, monkeypatch):
         text = json.dumps(data, ensure_ascii=False)
         assert "s3cretPw" not in text
         assert "proxy.example" not in text
+        assert "accounts" not in data
+        assert all(name not in text for name in ("acc1", "acc2", "acc3"))
         assert "accounts" not in data["pool"] and "isolation" not in data["pool"]
         assert data["pool"]["account_count"] == 3
 

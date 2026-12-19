@@ -1,5 +1,6 @@
 """共享登录任务编排。外部 API 保留 running/success/failed，phase 描述细分进度。"""
 import asyncio
+import os
 import time
 from pathlib import Path
 
@@ -53,7 +54,26 @@ class LoginService:
         try:
             if bind:
                 await asyncio.to_thread(self.actions.bind_proxy, name, req.proxy_id)
+            proxy_snapshot = None
+            if self.actions.record_login_environment:
+                from dola_pool.network import proxy_store
+                # This is a short local SQLite read. Keeping it synchronous avoids inserting
+                # an extra event-loop yield before an interactive login challenge is published.
+                proxy_snapshot = proxy_store.proxy_snapshot_for(name)
+                proxy_snapshot.pop("proxy_endpoint", None)
             result = await provider.run(req, control, self.actions)
+            if result.verified and self.actions.record_login_environment and proxy_snapshot is not None:
+                browser = "Patchright + Chromium"
+                if provider.key == "qr" and req.site == "doubao" and os.getenv(
+                        "DOLA_DOUBAO_CLOAK_LOGIN", "0") == "1":
+                    browser = "CloakBrowser"
+                record = {"account": name, "site": req.site or "", "method": provider.key,
+                          "browser": browser, **proxy_snapshot, "logged_in_at": time.time()}
+                try:
+                    await asyncio.to_thread(self.actions.record_login_environment, **record)
+                except Exception as exc:
+                    # Diagnostics must never turn a successful upstream login into a failed job.
+                    print(f"[{name}] 登录环境记录未保存（{type(exc).__name__}）", flush=True)
         except (Exception, asyncio.CancelledError):
             if bind and not (Path("accounts") / name).exists():
                 await asyncio.to_thread(self.actions.set_proxy, name, previous["id"] if previous else None)
@@ -107,11 +127,11 @@ class LoginService:
         if job.get("phase") == "cancelled" and self.jobs.get(name) is job:
             self.jobs.pop(name)
 
-    def answer(self, name: str, challenge_id: str, code: str):
+    def answer(self, name: str, challenge_id: str, code: str, *, age_confirmed: bool = False):
         control = self.controls.get(name)
         if not control or self.jobs.get(name, {}).get("status") != "running":
             raise ValueError("登录已结束，请刷新账号列表")
-        control.submit(challenge_id, code)
+        control.submit(challenge_id, code, age_confirmed=age_confirmed)
 
     def refresh_qr(self, name: str):
         control = self.controls.get(name)

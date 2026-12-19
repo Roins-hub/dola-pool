@@ -75,6 +75,7 @@ class TaskStore:
                 ("upstream_error", "TEXT"),
                 ("reference_images", "TEXT"),
                 ("reference_thumbs", "TEXT"),
+                ("reference_count", "INTEGER"),
                 ("reference_source", "TEXT DEFAULT 'unspecified'"),
                 ("prompt_supplement", "TEXT DEFAULT ''"),
                 # execution_mode：实际执行方式（派到号后更新）；requested_mode：客户请求的，重新受理时按它派号
@@ -110,10 +111,31 @@ class TaskStore:
                 ("attempt_started_at", "REAL"),
                 # 排队 / 换号原因（含 dola 原话），派到号后清空；面板「报错/备注」显示
                 ("queue_note", "TEXT"),
-                # 直链交付（DOLA_VIDEO_DELIVERY=link）：上游 H.264 签名地址、过期时间、续签用的 video_model
+                # 直链交付（DOLA_VIDEO_DELIVERY=link/link_only）：上游签名地址、过期时间、续签用的 video_model
                 ("video_link", "TEXT"),
                 ("video_link_expires_at", "REAL"),
+                ("doubao_download_vid", "TEXT"),
                 ("video_model", "TEXT"),
+                # 交付策略快照与官方水印/码率验证状态
+                ("delivery_policy", "TEXT"),
+                ("require_unwatermarked", "INTEGER DEFAULT 0"),
+                ("source_strategy", "TEXT DEFAULT ''"),
+                ("allow_source_fallback", "INTEGER DEFAULT 0"),
+                ("source_fallback_used", "INTEGER DEFAULT 0"),
+                ("source_fallback_reason", "TEXT DEFAULT ''"),
+                ("delivery_status", "TEXT DEFAULT ''"),
+                ("source_origin", "TEXT DEFAULT ''"),
+                ("watermark_status", "TEXT DEFAULT ''"),
+                ("watermark_reason", "TEXT DEFAULT ''"),
+                ("video_codec", "TEXT DEFAULT ''"),
+                ("video_bitrate_estimated", "INTEGER DEFAULT 0"),
+                ("validation_status", "TEXT DEFAULT ''"),
+                ("validation_error", "TEXT DEFAULT ''"),
+                ("validation_issues", "TEXT DEFAULT ''"),
+                ("quota_claimed", "INTEGER DEFAULT 0"),
+                ("quota_claim_state", "TEXT DEFAULT ''"),
+                ("quota_claim_error", "TEXT DEFAULT ''"),
+                ("quota_claim_started_at", "REAL"),
                 # 视频超分（upscale.py）：状态 queued/processing/completed/failed、服务商、
                 # 可续查的 job（JSON，不含密钥）、结果地址/本地文件、目标分辨率、计费秒数
                 ("upscale_status", "TEXT"),
@@ -223,6 +245,19 @@ class TaskStore:
         "api_key_name": 128,
         "failure_code": 32,
         "work_video_results": 16384,
+        "delivery_policy": 32,
+        "source_strategy": 40,
+        "source_fallback_reason": 500,
+        "delivery_status": 64,
+        "source_origin": 64,
+        "watermark_status": 32,
+        "watermark_reason": 500,
+        "video_codec": 64,
+        "validation_status": 32,
+        "validation_error": 1000,
+        "validation_issues": 4000,
+        "quota_claim_state": 32,
+        "quota_claim_error": 500,
     }
 
     @classmethod
@@ -254,8 +289,17 @@ class TaskStore:
         prompt_supplement="",
         execution_mode="auto",
         video_count=1,
+        delivery_policy=None,
+        require_unwatermarked=0,
+        source_strategy="",
+        allow_source_fallback=0,
     ):
         now = time.time()
+        try:
+            refs = json.loads(reference_images or "[]")
+            reference_count = len(refs) if isinstance(refs, list) else None
+        except (ValueError, TypeError):
+            reference_count = None
         clamped = self._clamp_fields({
             "model": model,
             "prompt": prompt,
@@ -264,6 +308,8 @@ class TaskStore:
             "api_key_name": api_key_name,
             "reference_source": reference_source,
             "prompt_supplement": prompt_supplement,
+            "delivery_policy": delivery_policy,
+            "source_strategy": source_strategy or "",
         })
         with _LOCK:
             if max_pending > 0:
@@ -290,8 +336,9 @@ class TaskStore:
                 "id,model,prompt,ratio,duration,status,account,created_at,updated_at,"
                 "conversation_id,deadline_at,last_poll_at,failure_code,reference_images,"
                 "api_key_hash,api_key_name,started_at,finished_at,client_concurrency_limit,"
-                "reference_source,prompt_supplement,execution_mode,requested_mode,video_count"
-                ") VALUES (?,?,?,?,?,'queued',?,?,?,NULL,NULL,0,NULL,?,?,?,?,?,?,?,?,?,?,?)",
+                "reference_source,prompt_supplement,execution_mode,requested_mode,video_count,reference_count,"
+                "delivery_policy,require_unwatermarked,source_strategy,allow_source_fallback"
+                ") VALUES (?,?,?,?,?,'queued',?,?,?,NULL,NULL,0,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     task_id,
                     clamped["model"],
@@ -312,6 +359,11 @@ class TaskStore:
                     execution_mode,
                     execution_mode,
                     video_count,
+                    reference_count,
+                    clamped["delivery_policy"],
+                    1 if require_unwatermarked else 0,
+                    clamped["source_strategy"],
+                    1 if allow_source_fallback else 0,
                 ),
             )
             self._conn.commit()
@@ -331,10 +383,11 @@ class TaskStore:
                 )
 
     def auto_upscale_pending(self) -> list[dict]:
-        """已出片、请求了高分辨率、还没开始超分的任务（正常出片 / 重启续轮询 / 超时取回都会走到这里）。"""
+        """已出片、请求了高分辨率、还没开始超分的任务（跳过严格仅直链任务）。"""
         with _LOCK:
             rows = self._conn.execute(
                 "SELECT * FROM tasks WHERE status='completed' AND upscale_auto=1 "
+                "AND COALESCE(delivery_policy, '') != 'link_only' "
                 "AND (upscale_status IS NULL OR upscale_status='')").fetchall()
         return [dict(r) for r in rows]
 
@@ -381,6 +434,73 @@ class TaskStore:
         with _LOCK:
             self._conn.execute("UPDATE tasks SET queue_note=? WHERE id=?", ((note or "")[:500], task_id))
             self._conn.commit()
+
+    def try_claim_quota(self, task_id: str) -> bool:
+        """原子标记任务已完成内部记账；返回 True 表示本次调用拿到唯一记账权。"""
+        with _LOCK:
+            cur = self._conn.execute(
+                "UPDATE tasks SET quota_claimed=1, quota_claim_state='completed', quota_claim_error='', updated_at=? "
+                "WHERE id=? AND COALESCE(quota_claimed, 0)=0",
+                (time.time(), task_id),
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
+
+    def release_quota_claim(self, task_id: str) -> None:
+        """内部记账抛出异常时回滚标记，避免未记账任务被误标为已记账。"""
+        with _LOCK:
+            self._conn.execute(
+                "UPDATE tasks SET quota_claimed=0, quota_claim_state='pending_reconcile', updated_at=? WHERE id=?",
+                (time.time(), task_id),
+            )
+            self._conn.commit()
+
+    def begin_quota_claim(self, task_id: str, *, stale_seconds: float = 300.0) -> bool:
+        """状态机抢占记账：仅允许从 unclaimed / pending_reconcile / 超时 processing 进入 processing。"""
+        now = time.time()
+        with _LOCK:
+            cur = self._conn.execute(
+                "UPDATE tasks SET quota_claim_state='processing', quota_claim_started_at=?, updated_at=? "
+                "WHERE id=? AND COALESCE(quota_claimed, 0)=0 AND ("
+                "  COALESCE(quota_claim_state, '') IN ('', 'unclaimed', 'pending_reconcile') "
+                "  OR (quota_claim_state='processing' AND COALESCE(quota_claim_started_at, 0) < ?)"
+                ")",
+                (now, now, task_id, now - stale_seconds),
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
+
+    def complete_quota_claim(self, task_id: str) -> None:
+        with _LOCK:
+            self._conn.execute(
+                "UPDATE tasks SET quota_claimed=1, quota_claim_state='completed', quota_claim_error='', updated_at=? "
+                "WHERE id=?",
+                (time.time(), task_id),
+            )
+            self._conn.commit()
+
+    def mark_quota_reconcile(self, task_id: str, error: str) -> None:
+        with _LOCK:
+            self._conn.execute(
+                "UPDATE tasks SET quota_claimed=0, quota_claim_state='pending_reconcile', "
+                "quota_claim_error=?, updated_at=? WHERE id=? AND COALESCE(quota_claimed, 0)=0",
+                ((error or "")[:500], time.time(), task_id),
+            )
+            self._conn.commit()
+
+    def reconcile_stale_quota_claims(self, *, stale_seconds: float = 0.0) -> int:
+        """启动恢复时把中断在 processing 的记账标记为 pending_reconcile，便于安全补偿对账。"""
+        cutoff = time.time() - stale_seconds
+        with _LOCK:
+            cur = self._conn.execute(
+                "UPDATE tasks SET quota_claim_state='pending_reconcile', "
+                "quota_claim_error='进程重启中断，待对账确认', updated_at=? "
+                "WHERE COALESCE(quota_claimed, 0)=0 AND quota_claim_state='processing' "
+                "AND COALESCE(quota_claim_started_at, 0) <= ?",
+                (time.time(), cutoff),
+            )
+            self._conn.commit()
+            return cur.rowcount
 
     def get(self, task_id):
         with _LOCK:
@@ -709,10 +829,11 @@ class TaskStore:
         return [dict(r) for r in rows]
 
     def storage_pending(self, since: float, limit: int = 5) -> list:
-        """开启自动转存之后完成、还没转存也没失败过的任务（失败的在视频管理里手动重试）。"""
+        """开启自动转存之后完成、还没转存也没失败过的任务（跳过严格仅直链任务）。"""
         with _LOCK:
             rows = self._conn.execute(
                 "SELECT * FROM tasks WHERE status='completed' AND COALESCE(video_url, '') != '' "
+                "AND COALESCE(delivery_policy, '') != 'link_only' "
                 "AND COALESCE(storage_key, '') = '' AND COALESCE(storage_error, '') = '' "
                 "AND COALESCE(finished_at, updated_at, created_at) >= ? ORDER BY created_at LIMIT ?",
                 (float(since or 0), int(limit))).fetchall()

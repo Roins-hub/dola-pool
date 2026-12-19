@@ -94,7 +94,10 @@ SSL 用面板一键申请（Let's Encrypt），续签计划任务面板自带。
 | `DOLA_THREAD_POOL_MAX` | `512` | 阻塞线程池；纯 API 出片跑在 `asyncio.to_thread` 里，`0` = 自动(CPU×8) |
 | `DOLA_PURE_POLL_INTERVAL` | `60` | 上游轮询间隔（秒）。每次轮询都要过 BDMS 签名，调大直接降签名压力 |
 | `DOLA_SIGNER_PROCESSES` | `12` | BDMS 签名进程池大小。签名是 CPU 密集，并发靠多进程横向扩，建议 ≈ CPU 核数 |
-| `DOLA_REFERENCE_THUMB_COUNT` | `1` | 面板「参考图」留存的缩略图张数（`0` = 关闭）；最长边 `DOLA_REFERENCE_THUMB_MAX_PX`(160) |
+| `DOLA_REFERENCE_THUMB_COUNT` | `8` | 每个任务保留的缩略图张数，面板保存值优先，最多 30 张且不超过上传上限（`0` = 关闭）；最长边 `DOLA_REFERENCE_THUMB_MAX_PX`(160) |
+| `DOLA_VIDEO_DELIVERY` | `download` | 全局交付策略：`download` / `link` / `link_only`（面板「设置 → 视频交付」优先） |
+| `DOLA_DOUBAO_VIDEO_DELIVERY` | 空 | 豆包专属交付策略覆盖（留空继承全局；混合号池建议仅豆包设 `link_only`） |
+| `DOLA_DOUBAO_REQUIRE_UNWATERMARKED` | `1` | 豆包 `link_only` 是否强制要求官方返回可验证的无水印凭证（`0` 允许交付并标注 `unknown`） |
 | `DOLA_MIN_SUBMIT_INTERVAL_SECONDS` | `20` | 同号两次提交最小间隔，缓解上游 `710022002` 限流 |
 | `DOLA_NATIVE_DURATION_MAX` | `15` | 任意时长上限（0 = 只放原生 5/10/15/30） |
 | `DOLA_ALLOW_30S_PAIR` | `1` | 上游要拆段时本地生成 2×15 秒 + ffmpeg 拼接 |

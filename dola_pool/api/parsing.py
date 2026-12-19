@@ -183,11 +183,21 @@ async def _raw_from_multipart(request: Request) -> dict[str, Any]:
     """
     form = await request.form()
     raw: dict[str, Any] = {}
-    for key in ("model", "prompt", "execution_mode"):
+    for key in ("model", "prompt", "execution_mode", "delivery_policy", "source_strategy"):
         value = form.get(key)
         if isinstance(value, str) and value.strip():
             raw[key] = value.strip()
-    for key in ("duration", "seconds", "duration_seconds", "video_count"):
+    for bool_key in ("require_unwatermarked", "allow_source_fallback"):
+        raw_bool = form.get(bool_key)
+        if isinstance(raw_bool, str) and raw_bool.strip():
+            token = raw_bool.strip().lower()
+            if token in ("1", "true", "yes", "on"):
+                raw[bool_key] = True
+            elif token in ("0", "false", "no", "off"):
+                raw[bool_key] = False
+            else:
+                raw[bool_key] = raw_bool.strip()
+    for key in ("duration", "seconds", "duration_seconds"):
         value = form.get(key)
         if isinstance(value, str) and value.strip():
             try:
@@ -195,6 +205,12 @@ async def _raw_from_multipart(request: Request) -> dict[str, Any]:
                 break
             except ValueError:
                 continue
+    vc = form.get("video_count")
+    if isinstance(vc, str) and vc.strip():
+        try:
+            raw["video_count"] = int(vc.strip())
+        except ValueError:
+            raw["video_count"] = vc.strip()
     for key in ("size", "ratio", "aspect_ratio", "response_format", "reference_source") + RESOLUTION_KEYS:
         value = form.get(key)
         if isinstance(value, str) and value.strip():

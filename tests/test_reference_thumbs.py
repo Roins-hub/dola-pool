@@ -68,3 +68,38 @@ def test_delete_removes_files(tmp_path, monkeypatch):
     assert delete_reference_thumbnails(names) == 1
     assert not out.exists()
     assert delete_reference_thumbnails(names) == 0     # 再删一次不报错
+
+
+def test_settings_auth_persistence_and_actual_count(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import json
+    import server
+    from dola_pool.tasks.store import TaskStore
+
+    monkeypatch.setattr(server, "store", TaskStore(str(tmp_path / "temp.db")))
+    monkeypatch.setattr(config, "THUMB_DIR", str(tmp_path / "thumbs"))
+    monkeypatch.setattr(config, "REFERENCE_THUMB_COUNT", 8)
+    api = "/api/admin/settings/reference"
+    client = TestClient(server.app)
+    assert client.get(api).status_code == 401
+    assert client.patch(api, json={"thumb_count": 1}).status_code == 401
+    path = str(_make(tmp_path / "original.png"))
+    server.store.create("v1", "example", "p", "16:9", 5, reference_images=json.dumps([path]*10))
+    names = save_reference_thumbnails([path]*10, "v1")
+    assert len(names) == 8
+    server.store.update("v1", reference_images="[]", reference_thumbs=json.dumps(names))
+    assert server.store.get("v1")["reference_count"] == 10
+    assert server._reference_count(server.store.get("v1")) == 10
+    url = "/thumbs/" + names[0]
+    assert client.get(url).status_code == 401
+    monkeypatch.setattr(server, "_admin_auth", lambda _: None)
+    assert client.get(url).headers["content-type"] == "image/jpeg"
+    assert client.get(api).json()["thumb_count"] == 8
+    for invalid in (-1, 1.5, config.REFERENCE_THUMB_MAX + 1, True):
+        assert client.patch(api, json={"thumb_count": invalid}).status_code == 422
+    assert client.patch(api, json={"thumb_count": 0}).json()["thumb_count"] == 0
+    assert not save_reference_thumbnails([path], "v2")
+    config.REFERENCE_THUMB_COUNT = 8
+    server._apply_reference_thumb_count(server.store.get_setting(server.REFERENCE_THUMB_KEY))
+    assert config.REFERENCE_THUMB_COUNT == 0
+    assert client.get(url).status_code == 200

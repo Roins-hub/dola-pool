@@ -92,11 +92,22 @@ DB_PATH = os.getenv("DOLA_DB_PATH", "tasks.db")
 POOL_DB_PATH = os.getenv("DOLA_POOL_DB_PATH", "pool_usage.db")
 
 # 出片交付方式（Dola浏览器路径、豆包普通/工作模式）：
-#   download = 下载到服务器、由 /videos/ 提供（原行为）；
-#   link     = 下发 /v/<任务>.mp4 稳定短链，访问时 302 到上游 H.264 原片，视频流量不经过服务器；
-#              按上游签名到期时间，用保存的 video_model 自动续签；
-#              拿不到 H.264 直链或服务器直连不到 CDN 时自动退回 download。
+#   download  = 下载到服务器、由 /videos/ 提供（原行为）；
+#   link      = 下发 /v/<任务>.mp4 稳定短链，访问时 302 到上游原片，拿不到直链时自动退回 download；
+#   link_only = 严格仅直链（仅支持豆包官方直链来源）：禁止下载完整视频、禁止中继、禁止自动转存与自动超分。
 VIDEO_DELIVERY = os.getenv("DOLA_VIDEO_DELIVERY", "download").strip().lower()
+# 豆包专属交付策略：留空 = 继承 VIDEO_DELIVERY；支持 download / link / link_only。
+DOUBAO_VIDEO_DELIVERY = os.getenv("DOLA_DOUBAO_VIDEO_DELIVERY", "").strip().lower()
+# 豆包仅直链模式默认要求官方返回可验证的无水印凭证；设为 0 时允许交付水印状态未知的官方直链并诚实标记。
+DOUBAO_REQUIRE_UNWATERMARKED = os.getenv("DOLA_DOUBAO_REQUIRE_UNWATERMARKED", "1") == "1"
+# 豆包仅直链视频来源策略：high_bitrate_preferred / official_download_preferred / high_bitrate_only / official_download_only。
+DOUBAO_SOURCE_STRATEGY = os.getenv("DOLA_DOUBAO_SOURCE_STRATEGY", "high_bitrate_preferred").strip().lower()
+if DOUBAO_SOURCE_STRATEGY not in {
+    "high_bitrate_preferred", "official_download_preferred", "high_bitrate_only", "official_download_only"
+}:
+    DOUBAO_SOURCE_STRATEGY = "high_bitrate_preferred"
+# 豆包仅直链优先策略下，首选源不可用时是否允许回退到同一成片的其他合格官方直链。
+DOUBAO_ALLOW_SOURCE_FALLBACK = os.getenv("DOLA_DOUBAO_ALLOW_SOURCE_FALLBACK", "1") == "1"
 
 # 视频下载目录（出片后下载转存，FastAPI 以静态文件方式对外提供）
 DOWNLOAD_DIR = os.getenv("DOLA_DOWNLOAD_DIR", "downloads")
@@ -344,9 +355,10 @@ REFERENCE_FILE_DIR = os.getenv("DOLA_REFERENCE_FILE_DIR", "refs")
 
 # 参考图缩略图目录与规格（面板回看用）。
 # 任务走到终态时原参考图会被清掉（落盘文件删除 / 临时目录 rmtree），所以要另存一份小图，
-# 否则面板里"参考图"永远是空的。默认只存第一张，避免大规模号池把磁盘吃满。
+# 默认最多保存 8 张。面板设置只影响之后创建的缩略图。
 THUMB_DIR = os.getenv("DOLA_THUMB_DIR", "thumbs")
-REFERENCE_THUMB_COUNT = int(os.getenv("DOLA_REFERENCE_THUMB_COUNT", "1"))
+REFERENCE_THUMB_MAX = max(0, min(30, REFERENCE_IMAGE_MAX_COUNT))
+REFERENCE_THUMB_COUNT = max(0, min(REFERENCE_THUMB_MAX, int(os.getenv("DOLA_REFERENCE_THUMB_COUNT", "8"))))
 REFERENCE_THUMB_MAX_PX = int(os.getenv("DOLA_REFERENCE_THUMB_MAX_PX", "160"))
 REFERENCE_THUMB_QUALITY = int(os.getenv("DOLA_REFERENCE_THUMB_QUALITY", "80"))
 # 单次请求参考图总量上限（落盘后的字节数）
