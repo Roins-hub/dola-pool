@@ -34,7 +34,7 @@ from dola_pool.generation import sites
 from dola_pool.automation.browser import cloak_proxy_settings, cookie_value, launch_account_context
 from dola_pool.automation.browser_feedback import emit as emit_feedback
 from dola_pool.dialogue.generation_errors import (
-    PreSubmissionParametersError, PreSubmissionUploadError, UploadRouteError, UpstreamReplyError, WorkQuotaError,
+    PreSubmissionParametersError, PreSubmissionUploadError, SubmissionUnconfirmedError, UploadRouteError, UpstreamReplyError, WorkQuotaError,
 )
 from dola_pool.dialogue.upstream_reply import QUOTA_RE
 from dola_pool.automation.video_worker import RiskControlError, _download
@@ -94,7 +94,6 @@ DOUBAO_PREPARE_SECONDS = 60
 # 关浏览器最多等这么久：卡住时不能一直占着名额
 CLOSE_SECONDS = 30
 LIMIT_RE = re.compile(r"(今日|本日|今天).{0,12}(额度|額度|次数|回数|上限).{0,12}(用完|用尽|已满|達し|到达|上限)|1日あたりの上限")
-THROTTLE_NOTE = "710022002 工作模式请求被 dola 拒绝，页面随后要退出登录（已拦下）"
 
 COMPOSER_NODE_JS = r"""
   const boxes = [...document.querySelectorAll(selector)].filter(node =>
@@ -362,6 +361,7 @@ class _WorkSession:
         self.logouts: list[str] = []
         self.sent: list[str] = []
         self.submit_clicked = False
+        self.send_attempted = False
         self.page_query = ""
         self.upload_actions: list[str] = []
         self.send_error = ""
@@ -478,12 +478,17 @@ class _WorkSession:
                                     failure_from_reply(self.account, message, ran_tools=False) or
                                     PreSubmissionParametersError(detail))
 
-    def rejected(self) -> bool:
-        return bool(self.logouts)
-
     def raise_if_rejected(self):
-        if self.rejected():
-            raise RiskControlError(THROTTLE_NOTE)
+        if not self.logouts:
+            return
+        if self.conversation_id:
+            raise TimeoutError(f"{self.account} 工作模式已取得会话，页面请求退出登录，请核查原会话，未重新提交")
+        if self.send_response_error:
+            raise self.send_response_error
+        if self.sent or self.submit_clicked or self.send_attempted:
+            raise SubmissionUnconfirmedError(
+                f"{self.account} 工作模式提交结果未确认，页面请求退出登录，未收到明确回执，已停止自动重试")
+        raise LoginExpiredError(f"{self.account} 工作模式提交前页面请求退出登录，未发送，请检查登录状态")
 
     async def raise_if_blocked(self):
         """找不到按钮、菜单时先看是不是掉线或地区受限，别报成页面元素的问题。"""
@@ -864,14 +869,20 @@ class _WorkSession:
             button = page.locator('[data-testid="chat_input_send_button"]:visible')
             if not await button.count() or not await button.first.is_enabled():
                 return False
+            self.raise_if_rejected()
             self.submit_clicked = True
             await button.first.click(timeout=4000)
             return True
+        self.raise_if_rejected()
+        self.send_attempted = True
         await page.keyboard.press("Enter")
         if await self.wait_sent(8):
             return True
         button = page.locator('[data-testid="chat_input_send_button"]')
         if await button.count() and await button.first.is_enabled():
+            self.raise_if_rejected()
+            if self.went_out():
+                return True
             await button.first.click(timeout=4000)
             return await self.wait_sent(10)
         return False
@@ -900,6 +911,7 @@ class _WorkSession:
         sent_at = time.time()
         self.url_before = page.url
         for _ in range(3):
+            self.raise_if_rejected()
             if self.went_out():
                 break
             try:
@@ -936,10 +948,10 @@ class _WorkSession:
                 raise TimeoutError(
                     f"{self.account} 点击发送后未取得请求或会话状态，结果不明，不换号重提")
         for _ in range(CONVERSATION_WAIT_SECONDS):
-            self.raise_if_rejected()
             match = re.search(r"/chat/(\d+)", page.url)
             if match and page.url != self.url_before:
                 return match.group(1)
+            self.raise_if_rejected()
             self.raise_if_send_failed()
             await self.solve_captcha()
             await page.wait_for_timeout(1000)
@@ -956,6 +968,7 @@ class _WorkSession:
             known, conversation = await self.find_conversation(sent_at)
             if conversation:
                 return conversation
+        self.raise_if_rejected()
         if known:
             seen = "提交请求已发出，上游未返回" if self.sent else "网页已跳转，但没有产生提交请求"
             raise PreSubmissionParametersError(
@@ -1583,7 +1596,7 @@ class _WorkSession:
             self.raise_if_rejected()
             await self.solve_captcha()
             if await self.logged_out():
-                raise LoginExpiredError(f"{self.account} 工作模式生成中登录态失效")
+                raise TimeoutError(f"{self.account} 工作模式已取得会话，登录态失效，请核查原会话，未重新提交")
             chain = await self.read_chain(query_text, conversation_id)
             if chain is None:
                 unread += 1

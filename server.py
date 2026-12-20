@@ -4898,8 +4898,12 @@ async def admin_add_job_retry(name: str, x_admin_key: str | None = Header(defaul
     if not cred or not cred.get("email"):
         raise HTTPException(409, "没有保存这个号的登录凭据（Cookie 导入的号请删除后重新导入）")
     try:
+        proxy_id = job.get("proxy_id")
+        if proxy_id:
+            validate_proxy_ids([proxy_id])
         req, provider = _login_service().prepare(AccountAdd(
-            name=name, site=job.get("site"), login_method=job.get("method"), **cred))
+            name=name, site=job.get("site"), login_method=job.get("method"),
+            proxy_id=proxy_id, **cred))
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
     _login_service().start(req, provider)

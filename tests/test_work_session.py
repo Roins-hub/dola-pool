@@ -288,12 +288,13 @@ def test_seven_day_limit_switches_accounts_without_nudging(monkeypatch):
     assert caught.value.until and page.typed == []
 
 
-def test_blocked_logout_counts_as_rejection_and_keeps_710022002(monkeypatch):
+def test_logout_after_ack_keeps_original_conversation(monkeypatch):
     page = Page([bot("", False)])
     agent, item = session(monkeypatch, page)
     item.logouts.append("/passport/web/logout/")
-    with pytest.raises(agent.RiskControlError, match="710022002"):
+    with pytest.raises(TimeoutError, match="已取得会话") as exc:
         wait(item)
+    assert "710022002" not in str(exc.value) and item.conversation_id == "123"
     assert page.typed == []
 
 
@@ -522,6 +523,28 @@ def test_send_button_is_used_when_enter_does_nothing(monkeypatch):
     page.text = "Creative video " + PROMPT
     assert _run(item.press_send()) is True
     assert page.clicks == 1
+
+
+def test_logout_before_send_stops_without_click(monkeypatch):
+    agent, item, page = send_session(monkeypatch)
+    item.logouts.append("/passport/web/logout/")
+    with pytest.raises(agent.LoginExpiredError, match="未发送"):
+        _run(item.send(PROMPT))
+    assert page.enters == page.clicks == 0
+
+
+def test_logout_after_submit_is_unconfirmed(monkeypatch):
+    agent, item, page = send_session(monkeypatch)
+
+    async def press(key):
+        page.enters += 1
+        item.sent.append("completion")
+        item.logouts.append("/passport/web/logout/")
+    page.press = press
+    with pytest.raises(agent.SubmissionUnconfirmedError, match="提交结果未确认") as exc:
+        _run(item.send(PROMPT))
+    assert "710022002" not in str(exc.value)
+    assert page.enters == 1 and page.clicks == 0
 
 
 def test_disabled_button_is_never_clicked(monkeypatch):
@@ -764,7 +787,7 @@ def test_failed_chain_read_still_reports_progress(monkeypatch):
             item.logouts.append("/passport/web/logout/")
         return None
     item.read_chain = unreadable
-    with pytest.raises(Exception, match="710022002"):
+    with pytest.raises(TimeoutError, match="已取得会话"):
         wait(item)
     assert len(seen) >= 3
 

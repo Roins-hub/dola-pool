@@ -280,6 +280,16 @@ def test_pause_doubles_on_consecutive_throttles_and_caps(tmp_path, monkeypatch):
     assert bp._meta("acc1")["throttle_streak"] == 6
 
 
+@pytest.mark.parametrize("reason", ["服务繁忙", "HTTP 429", "请稍后重试", "7100220020"])
+def test_no_invented_business_code(tmp_path, monkeypatch, reason):
+    _, bp, _ = _pool(tmp_path, monkeypatch, {"acc1": "a"})
+    bp.note_account_throttle("acc1", reason)
+    assert "710022002" not in bp._meta("acc1")["abnormal_reason"]
+    assert "710022002" not in str(bp.test_generate_warnings("acc1"))
+    bp._clear_throttle_abnormal("acc1")
+    assert not bp._meta("acc1")["abnormal_reason"]
+
+
 def test_reason_is_readable_and_not_duplicated(tmp_path, monkeypatch):
     browser_pool, bp, _ = _pool(tmp_path, monkeypatch, {"acc1": "a"})
     bp.note_account_throttle("acc1", "710022002: 当前服务访问频繁，请稍后重试")

@@ -73,6 +73,51 @@ def test_retry_uses_the_saved_credentials(srv, monkeypatch):
     assert server.JOBS["acc63"]["status"] == "running"
 
 
+@pytest.mark.parametrize("unavailable", [None, "deleted", "disabled"])
+def test_retry_restores_selected_proxy_after_failed_login(srv, monkeypatch, unavailable):
+    server, bp, tmp = srv
+    store = server.proxy_store
+    monkeypatch.chdir(tmp)
+    monkeypatch.setattr(store, "DB_PATH", tmp / "binding.db")
+    monkeypatch.setattr(server, "ADD_ACCOUNT_SEM", asyncio.Semaphore(1))
+    monkeypatch.setattr(server, "LOGIN_TASKS", {})
+    proxy = store.create_proxy("日本动态", "http", "example.invalid", 8080)
+    pid = proxy["id"]
+    seen = []
+
+    async def login(name, *args):
+        seen.append((store.get_account_proxy(name) or {}).get("id"))
+        if len(seen) == 1:
+            raise RuntimeError("模拟首次失败")
+
+    monkeypatch.setattr(server, "add_account_flow", login)
+
+    async def go():
+        await server.admin_account_add(server.AccountAdd(
+            name="acc63", email="test@example.test", password="dummy", proxy_id=pid))
+        await server.LOGIN_TASKS["acc63"]
+        assert server.JOBS["acc63"]["status"] == "failed"
+        assert store.get_account_proxy("acc63") is None
+        if unavailable:
+            if unavailable == "deleted":
+                store.delete_proxy(pid)
+            else:
+                store.update_proxy(pid, enabled=False)
+            with pytest.raises(HTTPException) as exc:
+                await server.admin_add_job_retry("acc63")
+            assert exc.value.status_code == 409 and seen == [pid]
+            return
+        await server.admin_add_job_retry("acc63")
+        await server.LOGIN_TASKS["acc63"]
+        assert seen == [pid, pid]
+        assert server.JOBS["acc63"]["status"] == "success"
+        assert server.JOBS["acc63"]["login_proxy_name"] == "日本动态"
+        env = store.login_environment_snapshot(["acc63"])["acc63"]
+        assert env["login_proxy_source"] == "bound" and not env["proxy_changed_since_login"]
+
+    _run(go())
+
+
 def test_cookie_import_failures_cannot_be_retried(srv):
     server, bp, _ = srv
     _failed(server, "acc64", source="cookie")

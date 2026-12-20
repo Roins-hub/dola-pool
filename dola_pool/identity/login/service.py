@@ -36,6 +36,7 @@ class LoginService:
             raise ValueError("账号已经在添加中")
         self.jobs[req.name] = {
             "kind": "add", "site": req.site, "method": provider.key,
+            "proxy_id": req.proxy_id,  # 失败时临时绑定可能已回滚，重试仍需原选择。
             "source": provider.source, "email": req.email, "label": provider.label,
             "status": "running", "phase": "pending", "stage": "排队中",
             "cancellable": provider.cancellable, "retryable": provider.save_credentials,
@@ -59,10 +60,16 @@ class LoginService:
                 from dola_pool.network import proxy_store
                 # This is a short local SQLite read. Keeping it synchronous avoids inserting
                 # an extra event-loop yield before an interactive login challenge is published.
-                proxy_snapshot = proxy_store.proxy_snapshot_for(name)
-                proxy_snapshot.pop("proxy_endpoint", None)
+                if provider.bind_before_login:
+                    proxy_snapshot = proxy_store.proxy_snapshot_for(name)
+                    control.update(login_proxy_name=proxy_snapshot["proxy_name"])
             result = await provider.run(req, control, self.actions)
+            # Cookie 导入由 provider 在验证前自行绑定，不能使用导入前的默认网络快照。
+            if result.verified and self.actions.record_login_environment and not provider.bind_before_login:
+                proxy_snapshot = proxy_store.proxy_snapshot_for(name)
+                control.update(login_proxy_name=proxy_snapshot["proxy_name"])
             if result.verified and self.actions.record_login_environment and proxy_snapshot is not None:
+                proxy_snapshot.pop("proxy_endpoint", None)
                 browser = "Patchright + Chromium"
                 if provider.key == "qr" and req.site == "doubao" and os.getenv(
                         "DOLA_DOUBAO_CLOAK_LOGIN", "0") == "1":

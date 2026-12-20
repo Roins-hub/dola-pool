@@ -62,6 +62,17 @@ def test_success_and_unknown_codes_do_not_create_errors(monkeypatch, code):
     item.raise_if_send_failed()
 
 
+@pytest.mark.parametrize("status,code,expected", [(429, None, "HTTP 429"), (200, 710022002, "710022002")])
+def test_logout_does_not_replace_an_explicit_response(monkeypatch, status, code, expected):
+    agent, item, _ = send_session(monkeypatch)
+    item.sent.append("completion")
+    _run(item.read_send_response(Response(status, {"code": code})))
+    item.logouts.append("/passport/web/logout/")
+    with pytest.raises(agent.RiskControlError, match=expected) as exc:
+        item.raise_if_rejected()
+    assert ("710022002" in str(exc.value)) == bool(code)
+
+
 def test_streaming_and_unrelated_responses_are_not_consumed(monkeypatch):
     _, item, _ = send_session(monkeypatch)
     stream = Response(content_type="text/event-stream")

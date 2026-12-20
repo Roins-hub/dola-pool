@@ -30,7 +30,7 @@ from dola_pool.network import proxy_store
 from dola_pool.automation.browser import cookie_value, launch_account_context
 from dola_pool.automation.browser_feedback import BrowserReplies, emit as emit_feedback
 from dola_pool.automation import cloak_retry
-from dola_pool.dialogue.generation_errors import CreditError
+from dola_pool.dialogue.generation_errors import CreditError, SubmissionUnconfirmedError
 from dola_pool.dialogue.upstream_reply import QUOTA_RE as CREDIT_FAIL_PATTERN
 from dola_pool.automation.video_worker import POLL_JS, RiskControlError, _download, extract_unwatermarked_url
 
@@ -133,10 +133,6 @@ def _confirmed_rejection(error: str) -> str:
 
 class SubmitRejectedError(RiskControlError):
     """Dola 的响应明确包含拒绝码。"""
-
-
-class SubmissionUnconfirmedError(TimeoutError):
-    """请求已发出，但没有上游回执证明受理或拒绝，禁止浏览器或账号自动重试。"""
 
 
 class SendFailedError(RiskControlError):

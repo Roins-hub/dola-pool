@@ -2959,7 +2959,7 @@ function renderEgressWarn(a){
   const box=q('#egressWarn');if(!box)return;
   const accs=a.accounts||[];
   const lines=(a.egress_throttle||[]).map(t=>
-    '<div class="ew ew-red">⏳ 出口 <b>'+egressLabel(t.egress,accs)+'</b> 被上游限流（710022002 访问频繁），'
+    '<div class="ew ew-red">⏳ 出口 <b>'+egressLabel(t.egress,accs)+'</b> 正在退避等待，'
     +t.accounts.length+' 个号暂停派发和探测，约 '+fmtDur(t.remaining)+' 后自动恢复'
     +(t.streak>1?'（连续第 '+t.streak+' 次，退避时间已加倍）':'')+'</div>');
   const warn=a.egress_share_warn||0;
@@ -2977,7 +2977,7 @@ function renderEgressWarn(a){
     const open=egressWarnOpen();
     lines.push('<details class="ew ew-yellow" '+(open?'open':'')+' ontoggle="egressWarnToggle(this)">'
       +'<summary style="cursor:pointer">'+shared.length+' 个出口挂的号太多（共 '+total+' 个号，建议每个出口不超过 '+warn
-      +' 个）。同一出口的号越多越容易被上游判「访问频繁」(710022002)，请给账号绑定更多不同 IP 的代理。'
+      +' 个）。同一出口的请求过于集中时可能触发限流，请降低请求频率。'
       +'<span class="tiny">（点击'+(open?'收起':'展开明细')+'）</span></summary>'
       +'<div style="margin-top:6px;line-height:1.8">'
       +shared.map(x=>'· '+x.n+' 个号共用出口 <b>'+egressLabel(x.e,accs)+'</b>'
@@ -3552,7 +3552,7 @@ async function batchProbeHello(){
   if(!list.length)return alert('没有要探测的账号：先勾选，或用分组按钮筛出一批');
   if(!await confirm(`对 ${list.length} 个账号各发一句「你好」探测风控？\n`
     +`· Cloak 使用账号独立浏览器与绑定代理；被登出才判风控，超时未确认不判风控\n`
-    +`· 网络或上游限流（710022002）导致没探成 → 只记「未完成」，不会锁号\n`
+    +`· 网络或上游限流导致没探成 → 只记「未完成」，不会锁号\n`
     +`· 浏览器探测串行执行，账号忙或出口限流时跳过；普通 API 探测按服务器并发设置执行`))return;
   let r;
   try{r=await api('/api/admin/accounts/batch-probe-hello',{method:'POST',body:{names:list}});}
@@ -4180,6 +4180,7 @@ async function pollLoginProgress(epoch){
     const running=job?.status==='running';
     const done=job?.verified===false?'账号已加入号池，登录态尚未验证，请到账号列表点“验证”。':'登录成功，账号已加入号池';
     q('#loginStage').textContent=running?(job.stage||'等待登录'):job?.status==='success'?done:job?.error||'登录任务已结束';
+    if(job?.login_proxy_name)q('#loginStage').textContent+=' · 登录网络 '+job.login_proxy_name;
     q('#loginClose').textContent=running?'关闭窗口，后台继续':'关闭';
     const qr=running&&typeof job.qr_image==='string'&&job.qr_image.startsWith('data:image/png;base64,')?job.qr_image:'';
     const qrBox=q('#loginQrBox'),qrImg=q('#loginQrImg');

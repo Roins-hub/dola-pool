@@ -358,7 +358,7 @@ def test_panel_apple_otp_flow_handles_stale_results_and_closes_cleanly():
     code = html[start:end]
     script = r'''
 const assert=require('assert');
-let dialogEpoch=1,job={status:'running',stage:'等待验证码',challenge:{id:'first',kind:'code'}},posted=[];
+let dialogEpoch=1,job={status:'running',stage:'等待验证码',login_proxy_name:'测试代理',challenge:{id:'first',kind:'code'}},posted=[];
 let addProxyLoading=false,addProxyError=false,singleAddProxy='p1';
 let addSite='dola',addMode='apple',loginPlatforms={dola:{methods:{apple:{form:'apple',requires_proxy:true}}}};
 const nodes={'#dlg .row .btn-p':{},'#loginClose':{}};
@@ -368,6 +368,7 @@ let api=async(url,opts)=>{if(!opts)return {jobs:{acc1:job}};posted.push(opts.bod
 ''' + code + r'''
 (async()=>{
  loginProgressName='acc1';await pollLoginProgress(1);clearTimeout(loginProgressTimer);
+ assert(q('#loginStage').textContent.includes('登录网络 测试代理'));
  assert.equal(loginChallengeId,'first');assert.equal(q('#loginCodeBox').hidden,false);
  q('#loginCode').value='654321';await submitLoginAnswer();
  assert.deepEqual(posted,[{challenge_id:'first',code:'654321'}]);assert.equal(q('#loginCode').value,'');

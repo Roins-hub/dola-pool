@@ -1,6 +1,10 @@
 """Failure stages shared by browser workers and the account scheduler."""
 
 
+class SubmissionUnconfirmedError(TimeoutError):
+    """请求可能已发送且未确认结果，禁止浏览器或账号自动重试。"""
+
+
 class CreditError(Exception):
     """Account has too little quota for this request: switch accounts, do not retry on it."""
 

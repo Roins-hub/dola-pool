@@ -5,6 +5,7 @@
 """
 import asyncio
 import logging
+import re
 import shutil
 import sqlite3
 import time
@@ -1478,7 +1479,7 @@ class BrowserPool:
                 pass
         return seconds
 
-    THROTTLE_REASON_PREFIX = "上游限流 710022002"
+    THROTTLE_REASON_PREFIX = "上游限流"
 
     def note_account_throttle(self, name: str, reason: str = "") -> int:
         """该号吃到 710022002：放进【异常】组暂停派发（到期自动恢复），返回暂停秒数。
@@ -1509,8 +1510,15 @@ class BrowserPool:
             (streak, now, name))
         self._conn.commit()
         until = time.strftime("%H:%M", time.localtime(now + seconds))
+        # 暂时不可用和 HTTP 错误也会进入退避，不给它们补写业务码。
+        if re.search(r"(?<!\d)710022002(?!\d)", reason or ""):
+            detail = "710022002 当前服务访问频繁"
+        elif re.search(r"\bHTTP\s+429\b", reason or "", re.I):
+            detail = "HTTP 429"
+        else:
+            detail = "临时退避，未确认业务码"
         self._mark_abnormal(
-            name, f"{self.THROTTLE_REASON_PREFIX} 当前服务访问频繁（连续第 {streak} 次）："
+            name, f"{self.THROTTLE_REASON_PREFIX} {detail}（连续第 {streak} 次）："
                   f"暂停 {_human_secs(seconds)}，{until} 自动恢复，探测通过可提前恢复",
             seconds=seconds)
         print(f"[pool] {name} 吃到上游限流（连续第 {streak} 次）→ 进【异常】组暂停 "
@@ -2192,7 +2200,7 @@ class BrowserPool:
         if until > now:
             left = _human_secs(until - now)
             if reason.startswith(self.THROTTLE_REASON_PREFIX):
-                out.append(f"该号因上游限流（710022002）暂停中，还剩约 {left}；现在测试大概率再被拒，"
+                out.append(f"该号因上游临时异常或限流暂停中，还剩约 {left}；现在测试大概率再被拒，"
                            "还会让 dola 继续把它当成异常流量")
             else:
                 out.append(f"该号在【异常】组（{reason[:60] or '生成异常'}），还剩约 {left} 自动恢复")
@@ -3217,8 +3225,7 @@ class BrowserPool:
                             throttle_announced = True
                             print(f"[pool] 可用账号的出口都在被上游限流，排队等待出口恢复"
                                   f"（约 {int(throttle_min)} 秒）", flush=True)
-                        say("排队中：能接单的号所在的出口 IP 正被 dola 限流"
-                            "（dola：710022002 当前服务访问频繁，请稍后重试），"
+                        say("排队中：可用账号的出口正在退避等待，"
                             f"约 {_wait_text(throttle_min)}后再试")
                         await asyncio.sleep(max(1.0, min(throttle_min, 10.0, limit - now)))
                         continue
@@ -3283,7 +3290,7 @@ class BrowserPool:
                 )
             if throttle_wait and last_err is None:
                 raise RuntimeError(
-                    "可用账号的出口 IP 都被上游限流（710022002 当前服务访问频繁）且等待超时，"
+                    "可用账号的出口 IP 都被上游限流或暂时不可用，等待超时，"
                     "请稍后重试；长期出现请给账号绑定更多不同出口的代理")
             if attempt == 0 and last_temporary_reason:
                 raise RuntimeError(
@@ -3310,6 +3317,6 @@ class BrowserPool:
             if throttled:
                 soonest = int(min(float(a["abnormal_until"]) for a in throttled) - now) // 60 + 1
                 raise RuntimeError(
-                    f"号池无可用账号：{len(throttled)} 个号因上游限流（710022002 访问频繁）暂停中，"
+                    f"号池无可用账号：{len(throttled)} 个号因上游限流或临时异常暂停中，"
                     f"最早约 {soonest} 分钟后恢复；其余号在冷却/风控/待激活或调度关闭")
             raise RuntimeError(f"号池无可用账号（调度关闭/冷却/额度用完）: {last_err or '无号'}")
