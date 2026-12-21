@@ -166,7 +166,7 @@ from dola_pool.tasks.store import PendingTaskLimitExceeded, TaskQuotaExceeded, T
 Path(config.DOWNLOAD_DIR).mkdir(parents=True, exist_ok=True)
 Path("web").mkdir(parents=True, exist_ok=True)
 
-APP_VERSION = "2.12.0"
+APP_VERSION = "2.12.1"
 
 # 自带的 Swagger / ReDoc 关掉：/docs 用与管理面板同风格的 web/docs.html
 app = FastAPI(title="dola-pool", version=APP_VERSION, docs_url=None, redoc_url=None)
@@ -1869,6 +1869,8 @@ def _apply_delivery_settings(raw) -> dict:
         )
     elif video_link.is_only_source_strategy(config.DOUBAO_SOURCE_STRATEGY):
         config.DOUBAO_ALLOW_SOURCE_FALLBACK = False
+    if "doubao_native_allow_unknown" in saved and isinstance(saved["doubao_native_allow_unknown"], bool):
+        config.DOUBAO_NATIVE_ALLOW_UNKNOWN = saved["doubao_native_allow_unknown"]
     return video_link.delivery_settings_view()
 
 
@@ -2751,6 +2753,8 @@ async def admin_delivery_settings_save(body: DeliverySettingsPatch,
         "doubao_source_strategy": payload.get("doubao_source_strategy", current["doubao_source_strategy"]),
         "doubao_allow_source_fallback": payload.get(
             "doubao_allow_source_fallback", current["doubao_allow_source_fallback"]),
+        "doubao_native_allow_unknown": payload.get(
+            "doubao_native_allow_unknown", current["doubao_native_allow_unknown"]),
     }
     try:
         norm_strat, norm_fb = video_link.normalize_source_options(

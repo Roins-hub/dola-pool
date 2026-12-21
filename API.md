@@ -379,7 +379,7 @@ Authorization: Bearer <API_KEY>
 | `delivery_status` | 交付状态：`delivered` / `downloaded` / `link_unavailable` / `watermark_rejected` / `watermark_unverified` |
 | `watermark_status` | 官方水印校验结果：`unwatermarked` / `watermarked` / `unknown` |
 | `watermark_reason` | 水印状态或拒绝原因说明 |
-| `source_origin` | 视频实际来源标识（如 `doubao_high_bitrate` / `doubao_official_download` / `doubao_work_official`） |
+| `source_origin` | 视频实际来源标识（如 `doubao_high_bitrate` / `doubao_official_download` / `doubao_work_official`；可选原生高码率来源为 `doubao_native_high_bitrate`） |
 | `source_strategy` | 豆包 `link_only` 任务创建时冻结的来源策略快照（`high_bitrate_preferred` / `official_download_preferred` / `high_bitrate_only` / `official_download_only`） |
 | `allow_source_fallback` | 任务冻结的来源回退开关（两种 `*_only` 策略固定为 `false`） |
 | `source_fallback_used` | 本次交付是否从首选来源回退到同一成片的其他合格官方直链 |
@@ -825,6 +825,9 @@ Dola 2.0 的 15 秒和两段拼接的 30 秒任务支持浏览器只读取回。
 | `DOLA_DOUBAO_REQUIRE_UNWATERMARKED` | `1` | 豆包 `link_only` 模式是否强制要求官方返回可验证的无水印凭证；`0` 允许交付水印状态为 `unknown` 的官方直链并诚实标注 |
 | `DOLA_DOUBAO_SOURCE_STRATEGY` | `high_bitrate_preferred` | 豆包 `link_only` 视频来源策略：`high_bitrate_preferred` / `official_download_preferred` / `high_bitrate_only` / `official_download_only` |
 | `DOLA_DOUBAO_ALLOW_SOURCE_FALLBACK` | `1` | 豆包优先策略下首选源不可用时是否允许回退同一成片的其他合格官方直链（`*_only` 下固定为 `0`） |
+| `DOLA_DOUBAO_NATIVE_LINK_ENABLED` | `0` | 可选原生高码率直链来源，默认关闭。仅对 `high_bitrate_preferred` / `high_bitrate_only` 生效，不改写官方下载专用策略。启用后服务端用原账号传输层查询 `video_model.fallback_api`、仅在内存还原地址、经严格来源/水印/账号设置/Range 两字节探活/实际大小校验后交付直链；不去除水印、不下载完整视频、不落盘（探活最多检查前两字节）。上游真实画质与水印须以实际成片核验，不能由配置开关推断 |
+| `DOLA_DOUBAO_NATIVE_ALLOW_UNKNOWN` | `0` | 仅原生高码率来源的未知水印证据例外，默认关闭。也可由管理员在交付设置中修改 `doubao_native_allow_unknown` 并持久化回读；仅在 `link_only` 且来源为 `high_bitrate_preferred` / `high_bitrate_only`、原生来源已启用时生效。开启后只允许缺少结构化凭证的 `unknown` 原生直链，交付、`/v/` 取回及临近过期续签使用同一口径，仍如实返回 `watermark_status=unknown`、`unwatermarked=false` 和原因；撤销后不再复用或续签已存的未知原生链。明确带水印、账号无水印设置明确关闭、结构化字段未识别或冲突时继续拒绝，不去除水印，也不放宽官方下载源及其他通道 |
+| `DOLA_DOUBAO_NATIVE_LINK_API_HOSTS` | `.doubao.com,.douyinvod.com,.doubaocdn.com,vas-lf-x.snssdk.com` | 原生播放信息接口允许的 HTTPS 443 域名后缀，逗号分隔。末项为实测官方播放信息接口使用的主机，仅放行该主机及其子域；它不属于 CDN 白名单，不要扩大为整个 `snssdk.com` 或加入不受控域名 |
 | `DOLA_TASK_RETENTION_DAYS` | `14` | 任务记录保留天数 |
 
 ### 并发与队列

@@ -2029,6 +2029,7 @@ function dlvFormatEffectiveDoubao(c){
     const sm=dlvSourceMeta(c.effective_doubao_source_strategy||c.doubao_source_strategy);
     parts.push(sm.short_label||sm.label);
     parts.push(c.effective_doubao_require_unwatermarked?'强制验证无水印':'不强制验证无水印');
+    if(c.effective_doubao_native_allow_unknown)parts.push('原生通道允许缺凭证的未知水印状态（如实标注）');
     parts.push(sm.is_only?'仅用指定来源':(c.effective_doubao_allow_source_fallback?'允许换源':'不允许换源'));
   }
   return parts.join(' / ');
@@ -2043,8 +2044,8 @@ function renderDlvEffectiveBox(c){
     +`<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:13px;margin-top:4px"><span style="min-width:44px;color:var(--sub)">豆包</span><span>${esc(dbText)}</span></div>`;
 }
 function syncDeliveryForm(){
-  const gSel=q('#dlvGlobal'),dSel=q('#dlvDoubao'),sSel=q('#dlvSource'),uCk=q('#dlvUnwm'),fCk=q('#dlvFallback');
-  if(!gSel||!dSel||!sSel||!uCk||!fCk)return;
+  const gSel=q('#dlvGlobal'),dSel=q('#dlvDoubao'),sSel=q('#dlvSource'),uCk=q('#dlvUnwm'),fCk=q('#dlvFallback'),nCk=q('#dlvNativeUnknown');
+  if(!gSel||!dSel||!sSel||!uCk||!fCk||!nCk)return;
   const effGlobal=gSel.value||'download';
   const inheritOpt=dSel.querySelector('option[value=""]');
   if(inheritOpt)inheritOpt.textContent=`继承全局（当前 ${DLV_POLICY_LABELS[effGlobal]||effGlobal}）`;
@@ -2055,6 +2056,8 @@ function syncDeliveryForm(){
   if(desc)desc.textContent=sm.description;
   sSel.disabled=!linkOnly;
   uCk.disabled=!linkOnly;
+  nCk.disabled=!(linkOnly&&!!DLV_STATE?.doubao_native_link_enabled
+    &&(sm.value==='high_bitrate_preferred'||sm.value==='high_bitrate_only'));
   if(gate)gate.hidden=linkOnly;
   if(sm.is_only){
     fCk.checked=false;
@@ -2071,6 +2074,7 @@ function syncDeliveryForm(){
       ||dSel.value!==DLV_STATE.doubao_video_delivery
       ||sSel.value!==DLV_STATE.doubao_source_strategy
       ||!!uCk.checked!==!!DLV_STATE.doubao_require_unwatermarked
+      ||!!nCk.checked!==!!DLV_STATE.doubao_native_allow_unknown
       ||!!fCk.checked!==!!DLV_STATE.doubao_allow_source_fallback);
     if(dirty){
       const preview=dlvFormatEffectiveDoubao({
@@ -2079,6 +2083,8 @@ function syncDeliveryForm(){
         effective_doubao_delivery:effDoubao,
         effective_doubao_source_strategy:sSel.value,
         effective_doubao_require_unwatermarked:!!uCk.checked,
+        effective_doubao_native_allow_unknown:!!nCk.checked&&linkOnly&&!!DLV_STATE.doubao_native_link_enabled
+          &&(sm.value==='high_bitrate_preferred'||sm.value==='high_bitrate_only'),
         effective_doubao_allow_source_fallback:sm.is_only?false:!!fCk.checked
       });
       pend.textContent=`待保存预览：豆包将生效为「${preview}」（点击“保存并生效”后更新下方服务端实际状态）`;
@@ -2128,11 +2134,14 @@ async function openDeliverySettings(host){
           <div><b>交付方式</b>：决定由谁下载。严格仅直链时，客户端直连官方 CDN，服务器不下载完整视频。“官方下载源”指地址来自官方下载接口，选择它也能保持严格仅直链。</div>
           <div style="margin-top:4px"><b>来源优先级</b>：决定先选哪份成片。高码率通常有助于保留细节，实际清晰度还受编码和画面影响。高码率不保证无水印。</div>
           <div style="margin-top:4px"><b>强制验证无水印</b>：开启时，只交付有可靠官方凭证的无水印成片。缺少凭证显示“无法确认无水印”。所有允许的来源都不合格时，提示“视频已生成，交付未完成”，保留原任务供重新取回。关闭时仍如实显示水印状态，未知不得标成无水印。</div>
+          <div style="margin-top:4px"><b>原生通道未知水印例外</b>：默认关闭，且只对已启用的实验性原生高码率来源生效。管理员显式开启后，可交付没有结构化无水印凭证、状态为 unknown 的原生直链并继续如实标注；不会去除水印，也不会放行明确带水印的成片，其他来源规则不受影响。</div>
           <div style="margin-top:4px"><b>允许回退</b>：只允许换到同一成片的其他合格官方直链，不会改为服务器下载、换账号或重新生成。关闭时只尝试首选来源。</div>
         </div>
       </details>
       <label class="ck-row" style="margin-top:8px;display:flex;align-items:flex-start;gap:8px"><input type="checkbox" id="dlvUnwm" onchange="syncDeliveryForm()"${c.doubao_require_unwatermarked?' checked':''}> <span>强制要求可验证的无水印成片</span></label>
       <p class="tiny" style="margin:2px 0 8px">缺少凭证显示“无法确认无水印”；若官方接口未返回结构化水印字段，开启本项会拦截 unknown 状态直链（含仅带 lr=unwatermarked 参数的地址）。关闭时仍如实显示水印状态，未知不得标成无水印。</p>
+      <label class="ck-row" style="margin-top:4px;display:flex;align-items:flex-start;gap:8px"><input type="checkbox" id="dlvNativeUnknown" onchange="syncDeliveryForm()"${c.doubao_native_allow_unknown?' checked':''}${c.doubao_native_link_enabled?'':' disabled'}> <span>仅原生高码率通道：在强制无水印时，允许交付缺少结构化凭证的 unknown 原生直链</span></label>
+      <p class="tiny" style="margin:2px 0 10px">默认关闭${c.doubao_native_link_enabled?'':'；实验性原生来源当前未启用，本项暂不生效'}。开启后仍如实返回 unknown 且不标记为无水印；明确带水印、无水印设置明确关闭、字段未识别或冲突时继续拒绝。不解水印、不改变质量/大小/续签校验，也不放宽官方下载源或其他通道。</p>
       <label class="ck-row" style="margin-top:4px;display:flex;align-items:flex-start;gap:8px"><input type="checkbox" id="dlvFallback" onchange="onDlvFallbackToggle()"${c.doubao_allow_source_fallback?' checked':''}> <span id="dlvFallbackText">高码率源不可用时允许回退其他合格官方直链</span></label>
       <p class="tiny" style="margin:2px 0 10px">仅允许换到同一成片的其他合格官方直链，不会改为服务器下载、换账号或重新生成。</p>
       <p id="dlvPending" class="hint" style="color:var(--warn,#b45309)" hidden></p>
@@ -2157,6 +2166,7 @@ async function saveDeliverySettings(){
     doubao_video_delivery:q('#dlvDoubao').value,
     doubao_source_strategy:srcVal,
     doubao_require_unwatermarked:!!q('#dlvUnwm').checked,
+    doubao_native_allow_unknown:!!q('#dlvNativeUnknown').checked,
     doubao_allow_source_fallback:isOnly?false:!!q('#dlvFallback').checked
   };
   btn.disabled=true;if(fb)fb.textContent='正在保存…';
@@ -2173,6 +2183,7 @@ async function saveDeliverySettings(){
       if(sel.dataset?.themed)sel.dispatchEvent(new Event('input'));
     }
     q('#dlvUnwm').checked=!!fresh.doubao_require_unwatermarked;
+    q('#dlvNativeUnknown').checked=!!fresh.doubao_native_allow_unknown;
     q('#dlvFallback').checked=!!fresh.doubao_allow_source_fallback;
     renderDlvEffectiveBox(fresh);
     const wn=q('#dlvWarnings');if(wn){const msg=(fresh.warnings||[]).join('；');wn.textContent=msg;wn.hidden=!msg;}
@@ -2185,6 +2196,7 @@ async function saveDeliverySettings(){
 function sourceOriginLabel(o){
   const v=String(o||'');
   if(v==='doubao_high_bitrate')return '高码率源';
+  if(v==='doubao_native_high_bitrate')return '原生高码率源';
   if(v==='doubao_official_download')return '官方下载源';
   if(v==='doubao_work_official')return '工作模式官方下载源';
   return '';

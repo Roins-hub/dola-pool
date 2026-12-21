@@ -28,6 +28,8 @@ DOUBAO_SOURCE_STRATEGIES = (
     "official_download_only",
 )
 ONLY_SOURCE_STRATEGIES = ("high_bitrate_only", "official_download_only")
+NATIVE_SOURCE_ORIGIN = "doubao_native_high_bitrate"
+NATIVE_SOURCE_STRATEGIES = ("high_bitrate_preferred", "high_bitrate_only")
 SOURCE_STRATEGY_META = (
     {
         "value": "high_bitrate_preferred",
@@ -190,19 +192,27 @@ def delivery_settings_view() -> dict:
         raw_strat = "high_bitrate_preferred"
     saved_req_unwm = bool(getattr(config, "DOUBAO_REQUIRE_UNWATERMARKED", True))
     saved_fallback = False if is_only_source_strategy(raw_strat) else bool(getattr(config, "DOUBAO_ALLOW_SOURCE_FALLBACK", True))
+    saved_native_unknown = bool(getattr(config, "DOUBAO_NATIVE_ALLOW_UNKNOWN", False))
+    native_enabled = bool(getattr(config, "DOUBAO_NATIVE_LINK_ENABLED", False))
     eff_doubao = doubao_policy or global_policy
     controls_enabled = eff_doubao == "link_only"
+    native_slot_enabled = controls_enabled and native_enabled and raw_strat in (
+        "high_bitrate_preferred", "high_bitrate_only",
+    )
     return {
         "video_delivery": global_policy,
         "doubao_video_delivery": doubao_policy,
         "doubao_require_unwatermarked": saved_req_unwm,
         "doubao_source_strategy": raw_strat,
         "doubao_allow_source_fallback": saved_fallback,
+        "doubao_native_link_enabled": native_enabled,
+        "doubao_native_allow_unknown": saved_native_unknown,
         "effective_dola_delivery": global_policy,
         "effective_doubao_delivery": eff_doubao,
         "effective_doubao_source_strategy": raw_strat if controls_enabled else "",
         "effective_doubao_require_unwatermarked": saved_req_unwm if controls_enabled else False,
         "effective_doubao_allow_source_fallback": saved_fallback if controls_enabled else False,
+        "effective_doubao_native_allow_unknown": saved_native_unknown and native_slot_enabled,
         "source_controls_enabled": controls_enabled,
         "source_options": list(SOURCE_STRATEGY_META),
     }
@@ -596,16 +606,30 @@ def meta_from_model(video_model: str, size: int | None, duration: int | None, ra
     return meta
 
 
+def _strict_watermark_allowed(source: dict, require_unwatermarked: bool) -> bool:
+    """解析阶段与短链取回共用同一水印口径，未知例外仅限已显式开启的原生通道。"""
+    wm = str(source.get("watermark_status") or "unknown")
+    if wm == "watermarked":
+        return False
+    if not require_unwatermarked or wm == "unwatermarked":
+        return True
+    if wm != "unknown":
+        return False
+    return (
+        str(source.get("source_origin") or "").strip().lower() == NATIVE_SOURCE_ORIGIN
+        and str(source.get("source_strategy") or "").strip().lower() in NATIVE_SOURCE_STRATEGIES
+        and bool(getattr(config, "DOUBAO_NATIVE_LINK_ENABLED", False))
+        and bool(getattr(config, "DOUBAO_NATIVE_ALLOW_UNKNOWN", False))
+    )
+
+
 def _source_acceptable(source: dict | None, *, strict: bool, require_unwatermarked: bool) -> bool:
     if not source or not source.get("video_url"):
         return False
     if strict:
         if source.get("ok") is False:
             return False
-        wm = source.get("watermark_status") or "unknown"
-        if wm == "watermarked":
-            return False
-        if require_unwatermarked and wm != "unwatermarked":
+        if not _strict_watermark_allowed(source, require_unwatermarked):
             return False
         exp = float(source.get("link_expires_at") or 0)
         if not exp or exp <= time.time():
@@ -619,10 +643,7 @@ def _old_link_usable(row: dict, link: str, expires: float, *, strict: bool, requ
     if strict:
         if not expires or expires <= time.time():
             return False
-        wm = row.get("watermark_status") or "unknown"
-        if wm == "watermarked":
-            return False
-        if require_unwatermarked and wm != "unwatermarked":
+        if not _strict_watermark_allowed(row, require_unwatermarked):
             return False
         return True
     return expires > time.time()
@@ -858,6 +879,32 @@ def _refresh_consistent_with_row(fresh: dict, source: dict, *, vid: str,
     src_vid = str(source.get("doubao_download_vid") or "").strip()
     if vid and src_vid and src_vid != str(vid):
         return False
+    old_origin = str(fresh.get("source_origin") or "").lower()
+    new_origin = str(source.get("source_origin") or "").lower()
+    if "native" in old_origin or "native" in new_origin:
+        # 原生源续签只接受同源、同 vid、同实际字节数及一致的时长/尺寸/码率。
+        # 实测上游不返回可信 codec 字段（只有请求回显 codec_type），因此双方均为空允许；
+        # 任一方给出 codec 时必须非空相等，不拿旧描述补齐。
+        if not ("native" in old_origin and "native" in new_origin):
+            return False
+        old_vid = str(fresh.get("doubao_download_vid") or "").strip()
+        if not vid or old_vid != str(vid) or src_vid != str(vid):
+            return False
+        old_size, new_size = _int_pos(fresh.get("video_size")), _int_pos(source.get("video_size"))
+        if not old_size or not new_size or old_size != new_size:
+            return False
+        old_dur, new_dur = _float_pos(fresh.get("video_duration")), _float_pos(source.get("video_duration"))
+        old_dims = (_int_pos(fresh.get("video_width")), _int_pos(fresh.get("video_height")))
+        new_dims = (_int_pos(source.get("video_width")), _int_pos(source.get("video_height")))
+        old_codec = str(fresh.get("video_codec") or "").strip().lower()
+        new_codec = str(source.get("video_codec") or "").strip().lower()
+        old_rate, new_rate = _int_pos(fresh.get("video_bitrate")), _int_pos(source.get("video_bitrate"))
+        if (not old_dur or not new_dur or old_dur != new_dur
+                or not all(old_dims) or not all(new_dims) or old_dims != new_dims
+                or old_codec != new_codec
+                or not old_rate or not new_rate or old_rate != new_rate
+                or bool(fresh.get("video_bitrate_estimated")) != bool(source.get("video_bitrate_estimated"))):
+            return False
     strat = str(fresh.get("source_strategy") or "").strip()
     can_switch = (
         bool(allow_source_fallback)
@@ -925,8 +972,7 @@ async def current_link(row: dict, store, *, refresh_official=None) -> str | None
     expires = float(row.get("video_link_expires_at") or 0)
     now = time.time()
     if link and ((not strict and not expires) or expires - now > REFRESH_MARGIN):
-        if not strict or (row.get("watermark_status") != "watermarked"
-                          and (not require_unwm or row.get("watermark_status") == "unwatermarked")):
+        if not strict or _strict_watermark_allowed(row, require_unwm):
             return link
     lock = _refresh_locks.setdefault(row["id"], asyncio.Lock())
     async with lock:
@@ -935,8 +981,7 @@ async def current_link(row: dict, store, *, refresh_official=None) -> str | None
         fresh_expires = float(fresh.get("video_link_expires_at") or 0)
         if fresh_link and fresh_link != link:
             if ((not strict and not fresh_expires) or fresh_expires - time.time() > REFRESH_MARGIN):
-                if not strict or (fresh.get("watermark_status") != "watermarked"
-                                  and (not require_unwm or fresh.get("watermark_status") == "unwatermarked")):
+                if not strict or _strict_watermark_allowed(fresh, require_unwm):
                     return fresh_link   # another request already re-signed it
         link = fresh_link or link
         expires = fresh_expires if fresh_link else expires

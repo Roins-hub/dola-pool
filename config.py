@@ -108,6 +108,24 @@ if DOUBAO_SOURCE_STRATEGY not in {
     DOUBAO_SOURCE_STRATEGY = "high_bitrate_preferred"
 # 豆包仅直链优先策略下，首选源不可用时是否允许回退到同一成片的其他合格官方直链。
 DOUBAO_ALLOW_SOURCE_FALLBACK = os.getenv("DOLA_DOUBAO_ALLOW_SOURCE_FALLBACK", "1") == "1"
+# 实验性原生高码率直链来源：默认关闭。仅在 link_only 且请求高码率来源时，向 video_model.fallback_api
+# 请求候选并在内存还原 URL；仍须通过严格来源/水印/质量校验，不解密或转存视频正文。
+DOUBAO_NATIVE_LINK_ENABLED = os.getenv("DOLA_DOUBAO_NATIVE_LINK_ENABLED", "0").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+# 仅对上述实验性原生来源生效，默认关闭。管理员显式开启后，仍强制拒绝明确水印，只允许
+# 缺少结构化凭证且状态为 unknown 的原生候选；交付结果继续如实标记 unknown / 非无水印。
+DOUBAO_NATIVE_ALLOW_UNKNOWN = os.getenv("DOLA_DOUBAO_NATIVE_ALLOW_UNKNOWN", "0").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+# 允许查询的原生播放信息接口域名后缀（逗号分隔）；默认与直链 CDN 白名单一致，可按实际上游主机收紧配置。
+# 另含实测确认的播放信息主机 vas-lf-x.snssdk.com（精确主机名，不放宽整个 snssdk.com）。
+DOUBAO_NATIVE_LINK_API_HOSTS = tuple(
+    part.strip().lower() for part in os.getenv(
+        "DOLA_DOUBAO_NATIVE_LINK_API_HOSTS",
+        ".doubao.com,.douyinvod.com,.doubaocdn.com,vas-lf-x.snssdk.com",
+    ).split(",") if part.strip()
+)
 
 # 视频下载目录（出片后下载转存，FastAPI 以静态文件方式对外提供）
 DOWNLOAD_DIR = os.getenv("DOLA_DOWNLOAD_DIR", "downloads")

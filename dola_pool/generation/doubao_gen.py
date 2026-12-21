@@ -615,6 +615,27 @@ def refresh_download_source(state_file, proxy: str, vid: str, *,
     _load_state(Path(state_file))
     session, ctx, _ = _session(dp, state_file, proxy)
     try:
+        if strict and video_model and expected_source_kind in (None, "", "high_bitrate"):
+            from dola_pool.media import doubao_native_link
+            effective_strategy = source_strategy or getattr(config, "DOUBAO_SOURCE_STRATEGY", "high_bitrate_preferred")
+            if doubao_native_link.applicable(effective_strategy):
+                setting = account_setting
+                if setting is None:
+                    try:
+                        setting = watermark_off(dp, session, ctx)
+                    except Exception:  # noqa: BLE001
+                        setting = None
+                native = doubao_native_link.resolve_native_source(
+                    video_model, expected_vid=vid, account_setting=setting,
+                    require_unwatermarked=require_unwatermarked, http_session=session,
+                    allow_unknown=bool(getattr(config, "DOUBAO_NATIVE_ALLOW_UNKNOWN", False)),
+                )
+                if native.get("ok"):
+                    strat, allow_fb = video_link.normalize_source_options(source_strategy, allow_source_fallback)
+                    return {
+                        **native, "source_strategy": strat, "allow_source_fallback": int(allow_fb),
+                        "source_fallback_used": 0, "source_fallback_reason": "",
+                    }
         resource = _official_resource(dp, session, ctx, vid)
         if resource.get("vid_mismatch"):
             return None
@@ -665,41 +686,60 @@ def _deliver_link_only(dp, session, ctx, conversation_id: str, vid: str, duratio
     from dola_pool.dialogue.generation_errors import OfficialDeliveryError
     from dola_pool.media import video_link
     strat, allow_fb = video_link.normalize_source_options(source_strategy, allow_source_fallback)
-    resource: dict = {"url": "", "duration": None, "info": None}
-    resource_err = None
-    need_official_call = not (strat == "high_bitrate_only" and high_bitrate_candidates)
-    if need_official_call:
+    from dola_pool.media import doubao_native_link
+    checked = None
+    eff_vm = video_model
+    if doubao_native_link.applicable(strat):
         try:
-            resource = _official_resource(dp, session, ctx, vid)
-        except Exception as exc:  # noqa: BLE001
-            resource_err = exc
-            log.warning("doubao 官方直链获取失败 %s: %s", vid, redact_error(exc, limit=200))
-    if resource.get("vid_mismatch"):
-        raise OfficialDeliveryError(
-            f"视频已生成，但{resource.get('error') or '官方响应视频标识不一致'}；已保留原会话与视频标识，未下载、未换号、未重提",
-            delivery_status="link_unavailable", watermark_status="unknown",
-            watermark_reason="官方接口内部视频标识与原任务不一致",
-            source_origin=source_origin, account=account, conversation_id=conversation_id,
-            doubao_download_vid=vid, video_model=video_model,
-            no_watermark_setting=no_watermark_setting, doubao_paid=doubao_paid,
-            validation_error=validation_error,
-            source_strategy=strat, allow_source_fallback=allow_fb,
+            checked = doubao_native_link.resolve_native_source(
+                video_model, expected_vid=vid, account_setting=no_watermark_setting,
+                require_unwatermarked=require_unwatermarked, duration=duration,
+                http_session=session,
+                allow_unknown=bool(getattr(config, "DOUBAO_NATIVE_ALLOW_UNKNOWN", False)),
+            )
+        except Exception:  # noqa: BLE001 - 实验源失败时继续既有合格来源，不外泄签名或令牌
+            checked = None
+        if checked and checked.get("ok"):
+            checked = {
+                **checked, "source_strategy": strat, "allow_source_fallback": int(allow_fb),
+                "source_fallback_used": 0, "source_fallback_reason": "",
+            }
+    if not (checked and checked.get("ok")):
+        resource: dict = {"url": "", "duration": None, "info": None}
+        resource_err = None
+        need_official_call = not (strat == "high_bitrate_only" and high_bitrate_candidates)
+        if need_official_call:
+            try:
+                resource = _official_resource(dp, session, ctx, vid)
+            except Exception as exc:  # noqa: BLE001
+                resource_err = exc
+                log.warning("doubao 官方直链获取失败 %s: %s", vid, redact_error(exc, limit=200))
+        if resource.get("vid_mismatch"):
+            raise OfficialDeliveryError(
+                f"视频已生成，但{resource.get('error') or '官方响应视频标识不一致'}；已保留原会话与视频标识，未下载、未换号、未重提",
+                delivery_status="link_unavailable", watermark_status="unknown",
+                watermark_reason="官方接口内部视频标识与原任务不一致",
+                source_origin=source_origin, account=account, conversation_id=conversation_id,
+                doubao_download_vid=vid, video_model=video_model,
+                no_watermark_setting=no_watermark_setting, doubao_paid=doubao_paid,
+                validation_error=validation_error,
+                source_strategy=strat, allow_source_fallback=allow_fb,
+            )
+        info = resource.get("info") if isinstance(resource.get("info"), dict) else {}
+        eff_vm = video_model or (info.get("video_model") if isinstance(info.get("video_model"), str) else "")
+        checked = video_link.select_official_candidate(
+            official_download=(
+                {"url": resource["url"], "info": info, "duration": resource.get("duration"), "video_model": eff_vm}
+                if resource.get("url") else None
+            ),
+            high_bitrate_candidates=high_bitrate_candidates,
+            source_strategy=strat,
+            allow_source_fallback=allow_fb,
+            require_unwatermarked=require_unwatermarked,
+            account_setting=no_watermark_setting,
+            video_model=eff_vm,
+            expected_vid=vid,
         )
-    info = resource.get("info") if isinstance(resource.get("info"), dict) else {}
-    eff_vm = video_model or (info.get("video_model") if isinstance(info.get("video_model"), str) else "")
-    checked = video_link.select_official_candidate(
-        official_download=(
-            {"url": resource["url"], "info": info, "duration": resource.get("duration"), "video_model": eff_vm}
-            if resource.get("url") else None
-        ),
-        high_bitrate_candidates=high_bitrate_candidates,
-        source_strategy=strat,
-        allow_source_fallback=allow_fb,
-        require_unwatermarked=require_unwatermarked,
-        account_setting=no_watermark_setting,
-        video_model=eff_vm,
-        expected_vid=vid,
-    )
     if not checked.get("ok"):
         status = checked.get("delivery_status") or "link_unavailable"
         reason = checked.get("reason") or "官方直链不符合仅直链交付要求"

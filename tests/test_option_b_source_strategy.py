@@ -459,7 +459,7 @@ function makeEl(id, extra = {}) {
 }
 const inheritOpt = makeEl('opt_inherit');
 const host = makeEl('host');
-['#dlvGlobal','#dlvDoubao','#dlvSource','#dlvUnwm','#dlvFallback','#dlvSourceDesc',
+['#dlvGlobal','#dlvDoubao','#dlvSource','#dlvUnwm','#dlvFallback','#dlvNativeUnknown','#dlvSourceDesc',
  '#dlvSourceGate','#dlvFallbackText','#dlvPending','#dlvEffective','#dlvWarnings',
  '#dlvFeedback','#saveDlv'].forEach(k => elMap[k] = makeEl(k));
 elMap['#dlvDoubao'].querySelector = sel => sel === 'option[value=""]' ? inheritOpt : null;
@@ -469,11 +469,14 @@ let serverData = {
   doubao_video_delivery: 'link_only',
   doubao_source_strategy: 'high_bitrate_preferred',
   doubao_require_unwatermarked: true,
+  doubao_native_link_enabled: true,
+  doubao_native_allow_unknown: false,
   doubao_allow_source_fallback: true,
   effective_dola_delivery: 'link',
   effective_doubao_delivery: 'link_only',
   effective_doubao_source_strategy: 'high_bitrate_preferred',
   effective_doubao_require_unwatermarked: true,
+  effective_doubao_native_allow_unknown: false,
   effective_doubao_allow_source_fallback: true,
   source_controls_enabled: true,
   mixed_pool: true,
@@ -504,6 +507,9 @@ const sandbox = {
         source_controls_enabled: (b.doubao_video_delivery || b.video_delivery) === 'link_only',
         effective_doubao_source_strategy: (b.doubao_video_delivery || b.video_delivery) === 'link_only' ? b.doubao_source_strategy : '',
         effective_doubao_require_unwatermarked: (b.doubao_video_delivery || b.video_delivery) === 'link_only' ? !!b.doubao_require_unwatermarked : false,
+        effective_doubao_native_allow_unknown: (b.doubao_video_delivery || b.video_delivery) === 'link_only'
+          && !!serverData.doubao_native_link_enabled && !!b.doubao_native_allow_unknown
+          && (b.doubao_source_strategy === 'high_bitrate_preferred' || b.doubao_source_strategy === 'high_bitrate_only'),
         effective_doubao_allow_source_fallback: (b.doubao_video_delivery || b.video_delivery) === 'link_only' && !isOnly ? !!b.doubao_allow_source_fallback : false,
       };
       return { ...serverData };
@@ -531,7 +537,15 @@ vm.runInContext(html.slice(constStart, constEnd), sandbox);
   elMap['#dlvDoubao'].value = serverData.doubao_video_delivery;
   elMap['#dlvSource'].value = serverData.doubao_source_strategy;
   elMap['#dlvUnwm'].checked = serverData.doubao_require_unwatermarked;
+  elMap['#dlvNativeUnknown'].checked = serverData.doubao_native_allow_unknown;
   elMap['#dlvFallback'].checked = serverData.doubao_allow_source_fallback;
+  sandbox.syncDeliveryForm();
+  assert.strictEqual(elMap['#dlvNativeUnknown'].disabled, false);
+  assert(!elMap['#dlvEffective'].innerHTML.includes('缺凭证的未知水印状态'));
+  elMap['#dlvNativeUnknown'].checked = true;
+  sandbox.syncDeliveryForm();
+  assert(elMap['#dlvPending'].textContent.includes('缺凭证的未知水印状态'));
+  elMap['#dlvNativeUnknown'].checked = false;
   sandbox.syncDeliveryForm();
   assert(elMap['#dlvSourceDesc'].textContent.includes('高码率成片'));
   assert.strictEqual(elMap['#dlvFallbackText'].textContent, '高码率源不可用时允许回退其他合格官方直链');
@@ -539,12 +553,14 @@ vm.runInContext(html.slice(constStart, constEnd), sandbox);
   // Switch to official_download_preferred -> label updates immediately.
   elMap['#dlvSource'].value = 'official_download_preferred';
   sandbox.syncDeliveryForm();
+  assert.strictEqual(elMap['#dlvNativeUnknown'].disabled, true);
   assert.strictEqual(elMap['#dlvFallbackText'].textContent, '官方下载源不可用时允许回退其他合格官方直链');
   assert.strictEqual(elMap['#dlvPending'].hidden, false);
 
   // Switch to high_bitrate_only -> unchecks and disables fallback.
   elMap['#dlvSource'].value = 'high_bitrate_only';
   sandbox.syncDeliveryForm();
+  assert.strictEqual(elMap['#dlvNativeUnknown'].disabled, false);
   assert.strictEqual(elMap['#dlvFallback'].checked, false);
   assert.strictEqual(elMap['#dlvFallback'].disabled, true);
   assert.strictEqual(elMap['#dlvFallbackText'].textContent, '仅使用指定来源，不会切换');
@@ -560,6 +576,7 @@ vm.runInContext(html.slice(constStart, constEnd), sandbox);
   sandbox.syncDeliveryForm();
   assert.strictEqual(elMap['#dlvSource'].disabled, true);
   assert.strictEqual(elMap['#dlvUnwm'].disabled, true);
+  assert.strictEqual(elMap['#dlvNativeUnknown'].disabled, true);
   assert.strictEqual(elMap['#dlvFallback'].disabled, true);
   assert.strictEqual(elMap['#dlvSourceGate'].hidden, false);
   assert.strictEqual(elMap['#dlvSource'].value, 'official_download_preferred');
@@ -567,6 +584,7 @@ vm.runInContext(html.slice(constStart, constEnd), sandbox);
   // Save failure preserves edited values and previous server effective state.
   elMap['#dlvDoubao'].value = 'link_only';
   elMap['#dlvSource'].value = 'official_download_only';
+  elMap['#dlvNativeUnknown'].checked = true;
   sandbox.syncDeliveryForm();
   const prevEffective = elMap['#dlvEffective'].innerHTML;
   failSave = true;
@@ -581,8 +599,18 @@ vm.runInContext(html.slice(constStart, constEnd), sandbox);
   await sandbox.saveDeliverySettings();
   assert.deepStrictEqual(apiCalls.map(c => c.method), ['PATCH', 'GET']);
   assert.strictEqual(apiCalls[0].body.doubao_allow_source_fallback, false);
+  assert.strictEqual(apiCalls[0].body.doubao_native_allow_unknown, true);
+  assert.strictEqual(elMap['#dlvNativeUnknown'].checked, true);
+  assert.strictEqual(elMap['#dlvNativeUnknown'].disabled, true);
+  assert(!elMap['#dlvEffective'].innerHTML.includes('缺凭证的未知水印状态'));
   assert(elMap['#dlvEffective'].innerHTML.includes('仅官方下载源'));
   assert(elMap['#dlvEffective'].innerHTML.includes('仅用指定来源'));
+  // Raw opt-in is retained, but only a native high-bitrate slot makes it effective.
+  elMap['#dlvSource'].value = 'high_bitrate_preferred';
+  sandbox.syncDeliveryForm();
+  assert.strictEqual(elMap['#dlvNativeUnknown'].disabled, false);
+  assert(elMap['#dlvPending'].textContent.includes('缺凭证的未知水印状态'));
+  assert.strictEqual(sandbox.sourceOriginLabel('doubao_native_high_bitrate'), '原生高码率源');
 
   // Task detail line distinguishes preference vs actual origin, fallback reason, and estimated bitrate.
   const line = sandbox.sourceDetailLine({

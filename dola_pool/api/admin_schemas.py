@@ -98,6 +98,7 @@ class DeliverySettingsPatch(BaseModel):
         "high_bitrate_preferred", "official_download_preferred", "high_bitrate_only", "official_download_only"
     ] | None = None
     doubao_allow_source_fallback: bool | None = None
+    doubao_native_allow_unknown: bool | None = None
 
 
 class ResponderPatch(BaseModel):
