@@ -30,7 +30,7 @@ from dola_pool.network import proxy_store
 from dola_pool.automation.browser import cookie_value, launch_account_context
 from dola_pool.automation.browser_feedback import BrowserReplies, emit as emit_feedback
 from dola_pool.automation import cloak_retry
-from dola_pool.dialogue.generation_errors import CreditError, SubmissionUnconfirmedError
+from dola_pool.dialogue.generation_errors import CreditError, PreSubmissionParametersError, SubmissionUnconfirmedError
 from dola_pool.dialogue.upstream_reply import QUOTA_RE as CREDIT_FAIL_PATTERN
 from dola_pool.automation.video_worker import POLL_JS, RiskControlError, _download, extract_unwatermarked_url
 
@@ -144,6 +144,33 @@ class SendFailedError(RiskControlError):
 
 class LoginExpiredError(Exception):
     """Dola 会话已失效（页面出现登录入口），应立即换下一个账号并标记该号需重新登录。"""
+
+
+UI_FAILURE_SHOT_KEEP = 100
+UI_FAILURE_SHOT_DAYS = 7
+
+
+async def _save_submission_failure_shot(account: str, page, browser_runtime: str) -> str:
+    """截一张有界的本地排障图；失败只记异常类型，绝不覆盖原始提交异常。"""
+    try:
+        folder = Path(config.UI_FAILURE_SHOT_DIR)
+        folder.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        shots = sorted(folder.glob("*.png"), key=lambda p: p.stat().st_mtime)
+        old = ([p for p in shots[:max(0, len(shots) - UI_FAILURE_SHOT_KEEP + 1)]]
+               + [p for p in shots if now - p.stat().st_mtime > UI_FAILURE_SHOT_DAYS * 86400])
+        for path in dict.fromkeys(old):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        safe_account = re.sub(r"[^\w.-]", "_", account)[:48]
+        target = folder / f"{int(now)}-{safe_account}-{browser_runtime}.png"
+        await asyncio.wait_for(page.screenshot(path=str(target)), timeout=10)
+        return str(target)
+    except Exception as exc:  # noqa: BLE001 - 排障不能掩盖原始异常
+        print(f"[{account}] UI 失败截图未保存: {type(exc).__name__}", flush=True)
+        return ""
 
 
 from dola_pool.dialogue.generation_errors import RegionRestrictedError  # noqa: E402 - re-exported for callers
@@ -1304,12 +1331,14 @@ async def generate_video(account: str, prompt: str, ratio: str = None,
                          model: str = "seedance_v2.0", use_extension: bool = True,
                          on_conversation_id=None, on_poll=None, on_balance=None,
                          reference_image_paths: list[str] | None = None,
-                         on_retry=None) -> dict:
+                         on_retry=None, browser_runtime: str = "patchright") -> dict:
     """完整出片流程（UI 流）。返回 {"video_url","local_path","conversation_id","account"}。
 
     ratio/duration: None = 用 UI 默认（当前默认 10s）。
     异常：RiskControlError（滑块 3 次不过）、CreditError（额度不足）。出片轮询不限时。
     仅在页面没有明确拒绝或确认会话时报告提交结果未确认，不自动改用其他浏览器重发。
+    browser_runtime="cloak" 是管理员显式选择的首次提交诊断：用临时 CloakBrowser
+    profile 启动一次，不自动回退到 Patchright，也不在失败后重放。
     """
     timeout = timeout or config.VIDEO_TIMEOUT
     model_key = model.lower().replace("-", "_")
@@ -1324,13 +1353,27 @@ async def generate_video(account: str, prompt: str, ratio: str = None,
         raise ValueError("Dola 当前支持 5/10/15 秒和扩展注入的 30 秒")
     if duration == 30 and not use_extension:
         raise ValueError("30 秒生成需要启用 Dola30 扩展")
+    if browser_runtime not in ("patchright", "cloak"):
+        raise ValueError(f"不支持的浏览器诊断运行时: {browser_runtime}")
+    if browser_runtime == "cloak":
+        if duration == 30:
+            raise PreSubmissionParametersError("CloakBrowser 诊断仅支持 5/10/15 秒；尚未提交生成")
+        if reference_image_paths:
+            raise PreSubmissionParametersError("CloakBrowser 诊断暂未验证参考图上传；尚未提交生成")
+        reason = cloak_retry.runtime_unavailable_reason(account, duration)
+        if reason:
+            raise PreSubmissionParametersError(f"CloakBrowser 诊断无法启动：{reason}；尚未提交生成")
     # 30 秒视频（尤其 Seedance 2.5）页面会明确提示约 15 分钟，不能沿用 5 分钟默认值。
     if duration == 30:
         timeout = max(timeout, 1800)
     if reference_image_paths:
         timeout = max(timeout, config.REFERENCE_VIDEO_TIMEOUT)
     args = (account, prompt, ratio, duration, timeout, model_key,
-            on_conversation_id, on_poll, on_balance, reference_image_paths)
+            on_conversation_id, on_poll, on_balance, reference_image_paths, browser_runtime)
+    if browser_runtime == "cloak":
+        print(f"[{account}] 显式诊断：使用隔离 CloakBrowser 首次提交（不自动重试）", flush=True)
+        async with cloak_retry.cloak_context(account, use_extension=False) as context:
+            return await _submit_and_poll(context, *args)
     try:
         async with async_playwright() as p:
             context = await launch_account_context(
@@ -1346,11 +1389,14 @@ async def generate_video(account: str, prompt: str, ratio: str = None,
 
 
 async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, model_key,
-                           on_conversation_id, on_poll, on_balance, reference_image_paths) -> dict:
+                           on_conversation_id, on_poll, on_balance, reference_image_paths,
+                           browser_runtime: str = "patchright") -> dict:
     """在已打开的浏览器里发送并等出片；浏览器由调用方关闭。"""
     replies = None
+    page = None
+    runtime_label = "CloakBrowser 诊断" if browser_runtime == "cloak" else "Patchright"
     try:
-        emit_feedback(on_poll, progress="正在打开账号浏览器并检查登录态")
+        emit_feedback(on_poll, progress=f"正在通过 {runtime_label} 检查登录态（首次提交）")
         page = context.pages[0] if context.pages else await context.new_page()
         await page.goto("https://www.dola.com/chat", timeout=60000, wait_until="domcontentloaded")
         await page.wait_for_timeout(5000)
@@ -1399,6 +1445,7 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
                     if message:
                         print(f"[{account}] {message[:180]}，退出登录请求已拦下", flush=True)
                     if getattr(replies, "last_explicit_error_kind", "") == "rejected":
+                        emit_feedback(on_poll, progress=f"上游明确拒绝（{message[:180]}）；已拦截退出登录，本次不重试")
                         raise SubmitRejectedError(message)
                     raise SubmissionUnconfirmedError(
                         f"提交结果未确认：{message or '收到无法归类的上游错误回执'}。"
@@ -1437,7 +1484,6 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
                 break
             print(f"[{account}] 滑块未过，等刷新重试", flush=True)
         if not solved_or_absent:
-            await page.screenshot(path="solve_fail.png")
             raise RiskControlError("滑块 3 次未通过")
 
         # ---- 等真实 conversation_id（URL 从 local_x 变成数字 id）----
@@ -1456,11 +1502,11 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
                 break
         if not conv_id:
             raise_if_rejected()
-            await page.screenshot(path="no_conv.png")
             explicit_raw = getattr(replies, "last_explicit_error", "")
             explicit = _confirmed_rejection(explicit_raw)
             if explicit and getattr(replies, "last_explicit_error_kind", "") == "rejected":
                 print(f"[{account}] {explicit[:180]}", flush=True)
+                emit_feedback(on_poll, progress=f"上游明确拒绝（{explicit[:180]}）；未取得会话，本次不重试")
                 raise SubmitRejectedError(explicit)
             unsent = await replies.unsent_reason()
             if unsent:
@@ -1477,6 +1523,13 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
         return await poll_conversation(
             account, page, context, conv_id, timeout, on_poll, on_balance,
             duration, ratio, prompt=prompt)
+    except Exception:
+        if page is not None:
+            shot = await _save_submission_failure_shot(account, page, browser_runtime)
+            if shot:
+                print(f"[{account}] 失败现场已保存: {Path(shot).name}", flush=True)
+                emit_feedback(on_poll, progress=f"已保存失败现场截图：{Path(shot).name}")
+        raise
     finally:
         if replies is not None:
             await replies.close()

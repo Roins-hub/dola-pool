@@ -1541,7 +1541,7 @@ class BrowserPool:
                 "UPDATE accounts_meta SET abnormal_until=0, abnormal_reason='' WHERE name=?",
                 (name,))
             self._conn.commit()
-            print(f"[pool] {name} 探测通过，解除限流暂停", flush=True)
+            print(f"[pool] {name} 已走通，解除限流暂停", flush=True)
 
     def clear_egress_throttle(self, name: str) -> None:
         """该号走通了（探测通过/出片成功）：出口恢复，递增计数清零。"""
@@ -2055,7 +2055,8 @@ class BrowserPool:
                                   on_conversation_id, on_poll, on_balance,
                                   reference_image_paths, on_retry=None, work_mode=False, video_count=1,
                                   execution_mode="auto", delivery_policy=None, require_unwatermarked=None,
-                                  source_strategy=None, allow_source_fallback=None):
+                                  source_strategy=None, allow_source_fallback=None,
+                                  browser_runtime: str = "patchright"):
         """cookie 账号走纯 API；失败直接抛出真实原因（不再回退浏览器）。
 
         浏览器 profile 对 cookie 号不可靠（导入的浏览器会话常显示已登出），
@@ -2082,6 +2083,14 @@ class BrowserPool:
         site = self.site_of(account)
         mode = self.execution_mode_for(account, execution_mode)
         work_mode = mode != "chat" and (work_mode or mode == "work" or uses_work_mode(model, duration))
+        if browser_runtime not in ("patchright", "cloak"):
+            raise PreSubmissionParametersError(f"不支持的浏览器诊断运行时: {browser_runtime}；尚未提交生成")
+        if browser_runtime == "cloak" and (
+                site != sites.DOLA or mode != "chat" or work_mode or pure_state is not None
+                or is_cloak_cookie_account(account)):
+            raise PreSubmissionParametersError(
+                "CloakBrowser 诊断只适用于 Dola 登录号的普通 chat 模式；"
+                "API/工作/已导入 Cloak Cookie 的账号不走此路径，本次尚未提交生成")
         if mode == "chat" and site == sites.DOUBAO and self._doubao_work_only(account):
             raise PreSubmissionParametersError(f"{account} 是豆包工作号，没有普通模式（chat）；请用 work 或 auto")
         if site == sites.DOUBAO or sites.is_doubao_model(model):
@@ -2163,7 +2172,7 @@ class BrowserPool:
                 account, prompt, ratio, duration, model=model,
                 on_conversation_id=on_conversation_id, on_poll=on_poll,
                 on_balance=on_balance, reference_image_paths=reference_image_paths,
-                on_retry=on_retry)
+                on_retry=on_retry, browser_runtime=browser_runtime)
         return await self._web_playable(result)
 
     async def _web_playable(self, result: dict) -> dict:
@@ -2234,7 +2243,8 @@ class BrowserPool:
                             delivery_policy: str | None = None,
                             require_unwatermarked: bool | None = None,
                             source_strategy: str | None = None,
-                            allow_source_fallback: bool | None = None) -> dict:
+                            allow_source_fallback: bool | None = None,
+                            browser_runtime: str = "patchright") -> dict:
         """账号级测试出片：强制用指定账号生成一条，返回成功/失败与成品 URL。
 
         不经过号池选号调度（跳过 _schedulable / 每日上限等），只验证该号本身能否出片。
@@ -2242,6 +2252,8 @@ class BrowserPool:
         """
         if account not in self.accounts:
             raise FileNotFoundError(f"profile 不存在: {account}")
+        if browser_runtime not in ("patchright", "cloak"):
+            raise ValueError(f"不支持的浏览器诊断运行时: {browser_runtime}")
         if execution_mode != "work" and self.site_of(account) == sites.DOUBAO and not sites.is_doubao_model(model):
             # 面板「测试生成」默认是 dola 模型：豆包号换成免费号也能用的 Mini（时长夹到 15 秒内）
             model = "doubao-seedance-2.0-mini"
@@ -2266,6 +2278,7 @@ class BrowserPool:
                     extra_delivery["source_strategy"] = source_strategy
                 if allow_source_fallback is not None:
                     extra_delivery["allow_source_fallback"] = allow_source_fallback
+                runtime_kwargs = {"browser_runtime": browser_runtime} if browser_runtime == "cloak" else {}
                 result = await self._generate_effective(
                     account, prompt, ratio, duration, model,
                     on_conversation_id=on_conversation_id, on_poll=on_poll, on_balance=on_balance,
@@ -2274,6 +2287,7 @@ class BrowserPool:
                     video_count=video_count,
                     execution_mode=execution_mode,
                     **extra_delivery,
+                    **runtime_kwargs,
                 )
                 local = result.get("local_path")
                 linked = result.get("delivery") == "link" and result.get("video_url")
@@ -2287,6 +2301,9 @@ class BrowserPool:
                 self._conn.commit()
                 self._clear_risk(account)
                 self._reset_throttle_streak(account)
+                # 管理员强制测试走通后，也应解除此前由限流造成的暂停，而不是只清计数。
+                self._clear_throttle_abnormal(account)
+                self.clear_egress_throttle(account)
                 if linked:
                     return {"ok": True, "account": account, **result}
                 return {
@@ -2351,8 +2368,13 @@ class BrowserPool:
                             "video_url": f"{config.PUBLIC_BASE}/videos/{Path(local).name}" if local else result.get("video_url", "")}
                 if "登录态失效" in str(exc):
                     self._set_risk(account, str(exc))
+                elif classify_upstream_failure(str(exc)) == "transient":
+                    # 测试生成没有“换号重试”的调度层；明确限流必须在这里落保护，
+                    # 否则测试失败后正式队列仍会继续派这个号/出口。这里只登记，不重提。
+                    self.note_account_throttle(account, str(exc))
+                    self.note_egress_throttle(account, str(exc))
+                    print(f"[pool] {account} 测试生成收到限流回执：已暂停账号及所属出口，本次不重试", flush=True)
                 else:
-                    # 测试生成同样要按上游文案落状态：瞬时限流只短冷却，不当成永久失败。
                     self._note_upstream_failure(account, str(exc))
                 return {"ok": False, "account": account, "error": str(exc)[:300], **upstream_error.failure_fields(exc)}
 

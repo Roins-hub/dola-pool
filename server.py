@@ -166,7 +166,7 @@ from dola_pool.tasks.store import PendingTaskLimitExceeded, TaskQuotaExceeded, T
 Path(config.DOWNLOAD_DIR).mkdir(parents=True, exist_ok=True)
 Path("web").mkdir(parents=True, exist_ok=True)
 
-APP_VERSION = "2.12.1"
+APP_VERSION = "2.12.2"
 
 # 自带的 Swagger / ReDoc 关掉：/docs 用与管理面板同风格的 web/docs.html
 app = FastAPI(title="dola-pool", version=APP_VERSION, docs_url=None, redoc_url=None)
@@ -2045,6 +2045,7 @@ async def _relay_video_link(row: dict, link: str, request: Request):
 
 
 _PREVIEW_TOKEN_TTL = 120
+_PLAYBACK_TOKEN_TTL = 300
 _PREVIEW_TOKENS: dict[str, dict] = {}
 
 
@@ -2089,6 +2090,40 @@ def _verify_preview_token(raw_token: str | None, expected_task_id: str | None = 
     if not tid or (expected_task_id is not None and tid != expected_task_id):
         return None
     return tid
+
+
+def _issue_playback_token(task_id: str) -> dict:
+    """Issue a short-lived, single-task capability for admin-only, no-store playback."""
+    now = time.time()
+    _prune_preview_tokens(now)
+    raw = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    expires_at = now + _PLAYBACK_TOKEN_TTL
+    _PREVIEW_TOKENS[digest] = {
+        "task_id": task_id,
+        "expires_at": expires_at,
+        "scope": "playback",
+    }
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "playback_url": f"/preview/{raw}.mp4?relay=1",
+        "expires_at": expires_at,
+        "expires_in": _PLAYBACK_TOKEN_TTL,
+    }
+
+
+def _verify_playback_token(raw_token: str | None) -> str | None:
+    tok = str(raw_token or "").strip()
+    if not tok:
+        return None
+    now = time.time()
+    _prune_preview_tokens(now)
+    digest = hashlib.sha256(tok.encode("utf-8")).hexdigest()
+    entry = _PREVIEW_TOKENS.get(digest)
+    if not entry or entry.get("scope") != "playback" or float(entry.get("expires_at") or 0) <= now:
+        return None
+    return str(entry.get("task_id") or "") or None
 
 
 # HEAD 也要接：不少客户端 / 播放器先 HEAD 探链接，只注册 GET 时 HEAD 会落到静态目录变成 404
@@ -2170,6 +2205,21 @@ async def admin_task_preview_token(task_id: str, x_admin_key: str | None = Heade
     )
 
 
+@app.post("/api/admin/tasks/{task_id}/playback-token")
+async def admin_task_playback_token(task_id: str, x_admin_key: str | None = Header(default=None)):
+    """签发严格直链任务的管理员临时播放授权；仅按需流式中转，不下载或转存成片。"""
+    _admin_auth(x_admin_key)
+    row = store.get(task_id)
+    if not row or row.get("status") != "completed" or not row.get("video_link") or row.get("storage_url"):
+        raise HTTPException(404, "video not found")
+    if not video_link.is_link_only(row.get("delivery_policy")):
+        raise HTTPException(409, "仅严格仅直链任务支持管理员临时流式预览")
+    return JSONResponse(
+        content=_issue_playback_token(task_id),
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
 @app.api_route("/api/admin/tasks/{task_id}/preview", methods=["GET", "HEAD"])
 async def admin_task_preview(task_id: str, x_admin_key: str | None = Header(default=None)):
     """返回短时预览授权 JSON（不再携管理凭据直接 302 跳转外部 CDN）。"""
@@ -2186,7 +2236,7 @@ async def admin_task_preview(task_id: str, x_admin_key: str | None = Header(defa
 
 
 @app.api_route("/preview/{name}", methods=["GET", "HEAD"])
-async def preview_short_link(name: str, relay: bool = False,
+async def preview_short_link(name: str, request: Request, relay: bool = False,
                              x_admin_key: str | None = Header(default=None),
                              authorization: str | None = Header(default=None)):
     """凭短时单任务 preview_token 302 跳转外部 CDN，严禁携带任何管理/认证请求头。"""
@@ -2194,11 +2244,23 @@ async def preview_short_link(name: str, relay: bool = False,
         raise HTTPException(403, "预览地址禁止携带管理凭据或 Authorization 请求头")
     raw_token = name[:-4] if name.endswith(".mp4") else name
     task_id = _verify_preview_token(raw_token)
+    playback_stream = False
+    if not task_id and relay:
+        task_id = _verify_playback_token(raw_token)
+        playback_stream = bool(task_id)
     if not task_id:
         raise HTTPException(403, "预览授权无效或已过期")
     row = store.get(task_id)
     if not row or not (row.get("status") == "completed" or _can_admin_preview(row)) or not row.get("video_link"):
         raise HTTPException(404, "video not found")
+    if playback_stream:
+        if (row.get("status") != "completed" or row.get("storage_url")
+                or not video_link.is_link_only(row.get("delivery_policy"))):
+            raise HTTPException(403, "该任务不允许管理员临时流式预览")
+        link = await _current_video_link(row)
+        if not link:
+            raise HTTPException(502, "upstream video link unavailable")
+        return await _relay_video_link(row, link, request)
     if relay and video_link.is_link_only(row.get("delivery_policy")):
         raise HTTPException(409, "仅直链任务禁止通过服务器中继播放")
     link = await _current_video_link(row)
@@ -3884,6 +3946,21 @@ async def admin_test_generate(name: str, body: TestGenRequest,
         raise HTTPException(422, str(exc)) from exc
     if resolved_policy == "link_only":
         _validate_link_only_request(body.model, body.duration, execution_mode, body.video_count)
+    browser_runtime = "cloak" if body.browser_runtime == "cloak" else "patchright"
+    if browser_runtime == "cloak":
+        if (body.execution_mode != "chat" or execution_mode != "chat"
+                or pool.site_of(name) != sites.DOLA or pool.is_pure_account(name)):
+            raise HTTPException(
+                422, "CloakBrowser 诊断仅支持 Dola 登录号的普通 chat 模式；API/工作号不走此诊断路径")
+        if body.reference_images:
+            raise HTTPException(422, "CloakBrowser 诊断暂未验证参考图上传，请勿携带参考图")
+        from dola_pool.automation import cloak_retry
+        try:
+            unavailable = cloak_retry.runtime_unavailable_reason(name, body.duration)
+        except Exception as exc:  # noqa: BLE001 - 启动前检查不能把内部异常原文回给客户端
+            unavailable = type(exc).__name__
+        if unavailable:
+            raise HTTPException(422, f"CloakBrowser 诊断无法启动：{unavailable}")
     if not body.force:
         warnings = pool.test_generate_warnings(name, body.model, body.duration, execution_mode=execution_mode)
         if warnings:
@@ -3907,6 +3984,7 @@ async def admin_test_generate(name: str, body: TestGenRequest,
         "require_unwatermarked": resolved_req_unwm,
         "source_strategy": resolved_src_strategy,
         "allow_source_fallback": resolved_allow_fb,
+        "browser_runtime": browser_runtime,
         "status": "running",
         "started_at": time.time(),
         "result": None,
@@ -3916,11 +3994,13 @@ async def admin_test_generate(name: str, body: TestGenRequest,
         task_id, name, body.prompt, body.ratio, body.duration, body.model, execution_mode, body.video_count,
         references, delivery_policy=resolved_policy, require_unwatermarked=resolved_req_unwm,
         source_strategy=resolved_src_strategy or None,
-        allow_source_fallback=(resolved_allow_fb if resolved_src_strategy else None)))
+        allow_source_fallback=(resolved_allow_fb if resolved_src_strategy else None),
+        browser_runtime=browser_runtime))
     return {
         "task_id": task_id, "account": name, "delivery_policy": resolved_policy,
         "source_strategy": resolved_src_strategy or None,
         "allow_source_fallback": resolved_allow_fb if resolved_src_strategy else None,
+        "browser_runtime": browser_runtime,
     }
 
 
@@ -3930,7 +4010,8 @@ async def _run_test_generate(task_id: str, name: str, prompt: str,
                              delivery_policy: str | None = None,
                              require_unwatermarked: bool | None = None,
                              source_strategy: str | None = None,
-                             allow_source_fallback: bool | None = None) -> None:
+                             allow_source_fallback: bool | None = None,
+                             browser_runtime: str = "patchright") -> None:
     reference_root = None
     try:
         # 测试生成同样消耗账号额度，因此写入正式任务库，便于在任务列表追踪结果。
@@ -3942,7 +4023,8 @@ async def _run_test_generate(task_id: str, name: str, prompt: str,
                      allow_source_fallback=1 if allow_source_fallback else 0)
         started = time.time()
         attempt = {"account": name, "attempt": 1, "started_at": started,
-                   "stage": "准备生成", "outcome": "running", "stages": []}
+                   "stage": "准备生成", "outcome": "running", "stages": [],
+                   "browser_runtime": browser_runtime}
         def save_attempt():
             store.update(task_id, attempt_history=json.dumps([attempt], ensure_ascii=False))
         store.update(task_id, status="processing", started_at=started,
@@ -3983,6 +4065,9 @@ async def _run_test_generate(task_id: str, name: str, prompt: str,
             extra_delivery["source_strategy"] = source_strategy
         if allow_source_fallback is not None and _accepts_kwarg(pool.test_generate, "allow_source_fallback"):
             extra_delivery["allow_source_fallback"] = allow_source_fallback
+        if browser_runtime == "cloak":
+            # 仅显式诊断传这个参数，保持旧 pool stub / 默认调用签名兼容。
+            extra_delivery["browser_runtime"] = browser_runtime
         result = await pool.test_generate(name, prompt, ratio, duration, model, on_poll=on_poll,
                                           on_conversation_id=on_conversation_id, execution_mode=execution_mode,
                                           video_count=video_count, reference_image_paths=reference_paths,

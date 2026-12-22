@@ -1,5 +1,8 @@
 """5/10 秒浏览器提交被 710022002 拒绝时，改用 CloakBrowser 重试一次（2026-11-08）。"""
 from contextlib import asynccontextmanager
+from pathlib import Path
+import os
+import time
 
 import pytest
 
@@ -29,6 +32,12 @@ def test_retry_ready_when_cloak_installed_and_proxy_bound(retry_ready):
 def test_no_retry_when_switched_off(retry_ready, monkeypatch):
     monkeypatch.setattr(config, "CLOAK_RETRY", False)
     assert "DOLA_CLOAK_RETRY" in cloak_retry.unavailable_reason("acc1", 10)
+
+
+def test_explicit_diagnostics_do_not_depend_on_auto_retry_switch(retry_ready, monkeypatch):
+    monkeypatch.setattr(config, "CLOAK_RETRY", False)
+    assert cloak_retry.runtime_unavailable_reason("acc1", 10) == ""
+    assert "30 秒" in cloak_retry.runtime_unavailable_reason("acc1", 30)
 
 
 def test_no_retry_for_30s(retry_ready):
@@ -75,9 +84,10 @@ class _Context:
 
 
 @pytest.fixture
-def browsers(monkeypatch):
+def browsers(monkeypatch, tmp_path):
     """记录每次在哪个浏览器里提交；outcomes 按顺序给出每次的结果（异常或返回值）。"""
-    state = {"contexts": [], "outcomes": [], "cloak_opened": 0, "progress": [], "retries": 0}
+    monkeypatch.setattr(config, "UI_FAILURE_SHOT_DIR", str(tmp_path / "shots"))
+    state = {"contexts": [], "outcomes": [], "cloak_opened": 0, "progress": [], "retries": 0, "args": []}
 
     async def launch(p, account, headless=None, use_extension=False):
         context = _Context("patchright")
@@ -95,6 +105,7 @@ def browsers(monkeypatch):
             context.closed = True
 
     async def submit(context, *args):
+        state["args"].append(args)
         outcome = state["outcomes"].pop(0)
         if isinstance(outcome, BaseException):
             raise outcome
@@ -105,17 +116,18 @@ def browsers(monkeypatch):
     monkeypatch.setattr(ui, "_submit_and_poll", submit)
     monkeypatch.setattr(cloak_retry, "cloak_context", cloak)
     monkeypatch.setattr(cloak_retry, "unavailable_reason", lambda account, duration: "")
+    monkeypatch.setattr(cloak_retry, "runtime_unavailable_reason", lambda account, duration: "")
     return state
 
 
-def _generate(state, duration=10):
+def _generate(state, duration=10, **kwargs):
     def on_poll(now, **fields):
         if fields.get("progress"):
             state["progress"].append(fields["progress"])
 
     def on_retry():
         state["retries"] += 1
-    return _run(ui.generate_video("acc1", "猫", "9:16", duration, on_poll=on_poll, on_retry=on_retry))
+    return _run(ui.generate_video("acc1", "猫", "9:16", duration, on_poll=on_poll, on_retry=on_retry, **kwargs))
 
 
 def test_explicit_upstream_rejection_is_not_retried_in_cloakbrowser(browsers):
@@ -282,7 +294,8 @@ class _Replies:
 
 
 @pytest.fixture
-def quiet_page(monkeypatch):
+def quiet_page(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "UI_FAILURE_SHOT_DIR", str(tmp_path / "shots"))
     async def nothing(*a, **k):
         return None
     for name in ("dismiss_popups", "ensure_login_stable", "_preflight_balance",
@@ -324,3 +337,82 @@ def test_send_failure_on_page_switches_account_without_cloak(quiet_page, monkeyp
     monkeypatch.setattr(_Replies, "unsent", "HTTP 500")
     with pytest.raises(ui.SendFailedError, match="未提交生成"):
         _submit(_RoutingContext(reject_on_send=False))
+
+
+# ---------- 管理员显式首次诊断：只开一次 CloakBrowser，不接管原自动重试 ----------
+
+def test_explicit_cloak_runs_once_and_closes(browsers):
+    browsers["outcomes"] = [{"video_url": "v"}]
+    result = _generate(browsers, browser_runtime="cloak")
+    assert result["browser"] == "cloak"
+    assert [c.name for c in browsers["contexts"]] == ["cloak"]
+    assert browsers["cloak_opened"] == 1 and browsers["retries"] == 0
+    assert browsers["contexts"][0].closed
+    assert browsers["args"][0][-1] == "cloak"
+
+
+@pytest.mark.parametrize("error", [
+    ui.SubmitRejectedError("Dola 明确返回 710022002"),
+    ui.SubmissionUnconfirmedError("提交结果未确认"),
+])
+def test_explicit_cloak_never_replays_a_failed_attempt(browsers, error):
+    browsers["outcomes"] = [error]
+    with pytest.raises(type(error)):
+        _generate(browsers, browser_runtime="cloak")
+    assert [c.name for c in browsers["contexts"]] == ["cloak"]
+    assert browsers["cloak_opened"] == 1 and browsers["retries"] == 0
+    assert browsers["contexts"][0].closed
+
+
+def test_explicit_cloak_unavailable_does_not_open_a_browser(browsers, monkeypatch):
+    monkeypatch.setattr(cloak_retry, "runtime_unavailable_reason", lambda account, duration: "未安装 CloakBrowser")
+    with pytest.raises(ui.PreSubmissionParametersError, match="尚未提交生成"):
+        _generate(browsers, browser_runtime="cloak")
+    assert browsers["contexts"] == [] and browsers["cloak_opened"] == 0
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"duration": 30, "browser_runtime": "cloak"},
+    {"duration": 10, "browser_runtime": "cloak", "reference_image_paths": ["ref.png"]},
+    {"duration": 10, "browser_runtime": "chromium"},
+])
+def test_explicit_cloak_rejects_unsupported_shape_before_launch(browsers, kwargs):
+    expected = ValueError if kwargs["browser_runtime"] == "chromium" else ui.PreSubmissionParametersError
+    with pytest.raises(expected):
+        _generate(browsers, **kwargs)
+    assert browsers["contexts"] == [] and browsers["cloak_opened"] == 0
+
+
+class _ShotPage:
+    def __init__(self, error=None):
+        self.error = error
+
+    async def screenshot(self, path):
+        if self.error:
+            raise self.error
+        Path(path).write_bytes(b"png")
+
+
+def test_failure_shot_is_bounded_sanitized_and_redacts_errors(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "shots"
+    folder.mkdir()
+    monkeypatch.setattr(config, "UI_FAILURE_SHOT_DIR", str(folder))
+    old = folder / "000-old.png"
+    old.write_bytes(b"old")
+    ancient = 1_700_000_000
+    now = time.time()
+    os.utime(old, (ancient, ancient))
+    for i in range(105):
+        p = folder / f"prior-{i:03}.png"
+        p.write_bytes(b"x")
+        os.utime(p, (now - 200 + i, now - 200 + i))
+    saved = _run(ui._save_submission_failure_shot("acc/57", _ShotPage(), "cloak"))
+    target = Path(saved)
+    assert target.exists() and target.parent == folder
+    assert "acc_57" in target.name and target.name.endswith("-cloak.png")
+    assert not old.exists()
+    assert len(list(folder.glob("*.png"))) == ui.UI_FAILURE_SHOT_KEEP
+    assert _run(ui._save_submission_failure_shot(
+        "acc57", _ShotPage(RuntimeError("super-secret-cookie-value")), "cloak")) == ""
+    output = capsys.readouterr().out
+    assert "RuntimeError" in output and "super-secret-cookie-value" not in output

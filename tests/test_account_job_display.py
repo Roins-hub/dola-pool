@@ -111,6 +111,72 @@ const pollTestGen=()=>{};
     assert result.returncode==0,result.stderr
 
 
+def test_dola_test_generation_cloak_is_explicit_chat_only_and_opt_in():
+    node=shutil.which('node')
+    if not node: pytest.skip('node required')
+    html=(Path(__file__).resolve().parents[1]/'web/index.html').read_text(encoding='utf8')
+    start=html.index('const TEST_GEN_DURATIONS=')
+    end=html.index('async function pollTestGen(taskId,name)',start)
+    code=html[start:end]
+    script=r"""
+const assert=require('assert'),calls=[];
+const allAccounts=[{name:'acc147',site:'dola'}];
+const workOption={disabled:false};
+const fields={
+  '#tg_prompt':{value:'湖面白鹭'},
+  '#tg_model':{value:'seedance-2.5'},
+  '#tg_mode':{value:'auto',querySelector:()=>workOption},
+  '#tg_duration':{value:'5',innerHTML:''},
+  '#tg_ratio':{value:'16:9'},
+  '#tg_count':{value:'1'},
+  '#tg_hint':{innerHTML:''},
+  '#tg_cloak':{checked:false,disabled:false},
+  '#tg_cloak_hint':{textContent:''},
+  '#tg_btn':{disabled:false},
+  '#tg_status':{textContent:'',style:{}}
+};
+const q=selector=>fields[selector]||null;
+const api=async(_path,options)=>{calls.push(options.body);return {task_id:'test_task'}};
+const pollTestGen=()=>{};
+"""+code+r"""
+(async()=>{
+  const ck=fields['#tg_cloak'],mode=fields['#tg_mode'];
+  syncTestGenDurations();
+  await submitTestGen('acc147');
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].execution_mode,'auto');
+  assert(!('browser_runtime' in calls[0]));
+  ck.checked=true;
+  syncTestGenDurations();
+  assert.equal(mode.value,'chat');
+  assert(ck.checked&&!ck.disabled);
+  assert(fields['#tg_cloak_hint'].textContent.includes('CloakBrowser'));
+  fields['#tg_btn'].disabled=false;
+  await submitTestGen('acc147');
+  assert.equal(calls[1].browser_runtime,'cloak');
+  assert.equal(calls[1].execution_mode,'chat');
+  assert.equal(calls[1].force,false);
+  fields['#tg_model'].value='seedance-2.0-fast';
+  mode.value='work';
+  ck.checked=true;
+  syncTestGenDurations();
+  assert(!ck.checked&&ck.disabled);
+  fields['#tg_btn'].disabled=false;
+  await submitTestGen('acc147');
+  assert.equal(calls[2].execution_mode,'work');
+  assert(!('browser_runtime' in calls[2]));
+  fields['#tg_model'].value='seedance-2.5';
+  mode.value='chat';
+  fields['#tg_duration'].value='30';
+  ck.disabled=false;ck.checked=true;
+  syncTestGenCloak();
+  assert(!ck.checked&&ck.disabled);
+})().catch(error=>{console.error(error);process.exit(1)});
+"""
+    result=subprocess.run([node],input=script,text=True,encoding='utf8',capture_output=True,timeout=15)
+    assert result.returncode==0,result.stderr
+
+
 def test_work_only_doubao_submission_cannot_fall_back_to_auto():
     node=shutil.which('node')
     if not node: pytest.skip('node required')
@@ -195,6 +261,41 @@ assert(video.src==='https://pool.example/v/task.mp4');
 video.onerror();
 assert(video.src==='https://pool.example/v/task.mp4?relay=1');
 assert(video.dataset.relayFallback==='1');
+"""
+    subprocess.run([node],input=script,text=True,encoding='utf8',capture_output=True,check=True,timeout=15)
+
+
+def test_link_only_preview_uses_short_lived_stream_capability():
+    node=shutil.which('node')
+    if not node: pytest.skip('node required')
+    html=(Path(__file__).resolve().parents[1]/'web/index.html').read_text(encoding='utf8')
+    start=html.index('async function playLinkOnlyTask(id,btn)')
+    end=html.index('function videoRelayUrl(url)',start)
+    code=html[start:end]
+    assert "playLinkOnlyTask(\\''+esc(t.id)+'\\',this)" in html
+    assert "playLinkOnlyTask(\\''+esc(v.id)+'\\',this)" in html
+    script=r"""
+const assert=require('assert');
+let answer={playback_url:'/preview/abc_DEF-123.mp4?relay=1'};
+const calls=[],played=[],alerts=[];
+const api=async(url,options)=>{calls.push([url,options]);return answer;};
+const playVideo=(url,noRelay)=>played.push([url,noRelay]);
+const alert=message=>alerts.push(String(message));
+const dialogText=(strings,...values)=>strings.reduce((out,s,i)=>out+s+(i<values.length?values[i]:''),'');
+"""+code+r"""
+(async()=>{
+  const btn={disabled:false,textContent:'预览'};
+  await playLinkOnlyTask('task/1',btn);
+  assert.deepStrictEqual(calls,[['/api/admin/tasks/task%2F1/playback-token',{method:'POST'}]]);
+  assert.deepStrictEqual(played,[['/preview/abc_DEF-123.mp4?relay=1',true]]);
+  assert.deepStrictEqual(alerts,[]);
+  assert.equal(btn.disabled,false);assert.equal(btn.textContent,'预览');
+  answer={playback_url:'https://cdn.example/external.mp4'};
+  await playLinkOnlyTask('task2',btn);
+  assert.equal(played.length,1);
+  assert.equal(alerts.length,1);assert(alerts[0].includes('有效的临时播放地址'));
+  assert.equal(btn.disabled,false);assert.equal(btn.textContent,'预览');
+})().catch(error=>{console.error(error);process.exit(1)});
 """
     subprocess.run([node],input=script,text=True,encoding='utf8',capture_output=True,check=True,timeout=15)
 

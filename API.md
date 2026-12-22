@@ -509,6 +509,7 @@ GET /v/<任务ID>.mp4           # 无需鉴权，支持 HEAD
 
 - `link` 模式支持 `?relay=1` 在直链无法直连时经账号代理中转。
 - `link_only`（严格仅直链）模式禁止 `?relay=1`（返回 `409`），也禁止下载落盘、自动/手动转存及自动/手动超分；过期刷新失败时返回 `502`，不会静默回退到服务器下载。
+- `link_only` 的成片若在管理面板点击「预览」，面板先调用 `POST /api/admin/tasks/<任务ID>/playback-token` 获取 300 秒、单任务、仅播放范围的无凭据 `playback_url`（`/preview/<一次性令牌>.mp4?relay=1`），再由播放器携带 `Range` 请求该地址。只为这次管理员主动预览按需经账号代理流式中转，不下载落盘、不转存，也不改变任务交付策略或保存的视频链接；普通 `/v/<任务ID>.mp4?relay=1` 仍返回 `409`，`preview-token` 签发的旧预览地址不获得中继能力。令牌不能用于其他任务或省略 `relay=1`，携带管理凭据访问预览媒体地址仍返回 `403`；令牌到期或流断开后再次预览会重新申请。
 - 客户创建任务（`/v1/videos/generations`、`/v1/videos`、Ark 任务接口）及面板测试生成均支持可选参数 `delivery_policy`（`download` / `link` / `link_only`）、`require_unwatermarked`（布尔值）、`source_strategy`（四种豆包来源策略）与 `allow_source_fallback`（布尔值；与 `*_only` 互斥，传 `true` 返回 `422`）。
 
 ---
@@ -722,7 +723,7 @@ dola 自 2026-10-12 起对 30 秒请求回「只支持 4～15 秒，按 15 秒�
 | POST | `/api/admin/accounts/{name}/verify` | 验证登录态（cookie 号走纯 API 探活，需服务器装 Node.js） |
 | POST | `/api/admin/accounts/batch-verify` | 批量验证（返回 `job_id`） |
 | GET | `/api/admin/batch/{job_id}` | 批量任务进度 |
-| POST | `/api/admin/accounts/{name}/test-generate` | 用指定账号跑一条真实出片；可带 `reference_images`（URL 或 data: URL，规则同客户任务，测试结束即删除） |
+| POST | `/api/admin/accounts/{name}/test-generate` | 用指定账号跑一条真实出片；可带 `reference_images`（URL 或 data: URL，规则同客户任务，测试结束即删除）及仅用于 Dola 隔离诊断的 `browser_runtime: "cloak"`（见下文） |
 | GET | `/api/admin/test-gen/{task_id}` | 测试出片进度 |
 | POST | `/api/admin/accounts/import-cookies` | 多行 Cookie 头文本批量导入（按 `sessionid` 去重，自动命名 `accN`） |
 | POST | `/api/admin/accounts/import-accounts` | 多行「邮箱/密码/TOTP」批量登录导入 |
@@ -731,6 +732,8 @@ dola 自 2026-10-12 起对 30 秒请求回「只支持 4～15 秒，按 15 秒�
 | POST | `/api/admin/accounts/{name}/weight` | 设调度权重 |
 | GET | `/api/admin/jobs` | 进行中的加号任务 |
 | GET | `/api/admin/route` | 预览下一个任务会落到哪个账号/出口 |
+
+测试生成默认不改变普通 Patchright 路径，也不改变原有的自动重试规则。要区分「普通浏览器首次提交」与「隔离浏览器首次提交」，可显式传 `browser_runtime: "cloak"`：仅适用于非豆包（Dola）固定账号的 `chat` 普通模式、非 30 秒且本次不带 `reference_images`；不符合时在启动浏览器前返回 `422`。该选项独立于 `DOLA_CLOAK_RETRY`，只执行本次提交，不切换账号、不使用自动重试或工作模式，也不修改账号绑定。提交阶段抛错时尽量保存服务器本地页面截图（文件名净化，截图可能含页面内容，日志与任务记录只写文件名）；失败仍如实回报，不自动重发。不传该字段即保持旧行为。面板「测试生成」对非豆包账号提供同名复选框，默认关闭，勾选后自动切为普通模式。
 
 ### A.3 代理管理
 

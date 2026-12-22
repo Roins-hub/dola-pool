@@ -3324,6 +3324,8 @@ function openTestGen(name){
       ${testGenDurationOptions(defaultModel,defaultDuration,workOnly?'work':'auto')}
     </select>
     <div id="tg_hint" class="tiny" style="margin-top:6px">${testGenHint(isDoubao?'doubao-seedance-2.0-mini':'seedance-2.0-fast',workOnly?'work':'auto')}</div>
+    ${isDoubao?'':`<label class="tiny" style="display:block;margin-top:8px"><input type="checkbox" id="tg_cloak" onchange="syncTestGenCloak()"> 仅这一次：用 CloakBrowser 隔离配置做首次诊断</label>
+    <div id="tg_cloak_hint" class="tiny" style="margin-top:4px;color:var(--sub)">默认关闭，沿用普通 Patchright 路径。仅支持非豆包号的普通（chat）模式；固定账号不会换号重试。</div>`}
     ${noCount?'':`<label>本次任务的视频条数</label>
     <select id="tg_count" disabled style="width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px">
       <option value="1">1 条</option>
@@ -3375,16 +3377,33 @@ function syncTestGenDurations(){
   if(mode){
     const opt=mode.querySelector('option[value="work"]');
     opt.disabled=model==='seedance-2.5';
-    if(opt.disabled)mode.value='auto';
+    if(opt.disabled&&mode.value==='work')mode.value='auto';
   }
   sel.innerHTML=testGenDurationOptions(model,sel.value,mode?mode.value:modeValue);
   q('#tg_hint').innerHTML=testGenHint(model,mode?mode.value:modeValue);
   syncTestGenCount();
+  if(typeof syncTestGenCloak==='function')syncTestGenCloak();
 }
 function syncTestGenCount(){
   const sel=q('#tg_count');if(!sel)return;
   sel.disabled=!(q('#tg_mode').value==='work'&&q('#tg_model').value==='seedance-2.0-fast'&&Number(q('#tg_duration').value)===15);
   if(sel.disabled)sel.value='1';
+}
+function syncTestGenCloak(){
+  const ck=q('#tg_cloak');if(!ck)return;
+  const mode=q('#tg_mode'),sel=q('#tg_duration');
+  const modeValue=mode?mode.value:'auto';
+  if(modeValue==='work'||Number(sel?sel.value:0)===30||sel?.disabled){
+    ck.checked=false;ck.disabled=true;
+  }else ck.disabled=false;
+  const hint=q('#tg_cloak_hint');
+  if(hint)hint.textContent=ck.checked
+    ?'将临时复制登录态到隔离目录，使用 CloakBrowser 启动本次普通模式测试；不改账号绑定，不会自动换号重试。失败时尽量保存本地页面截图（可能含页面内容，请勿公开）。'
+    :'默认关闭，沿用普通 Patchright 路径。仅支持非豆包号的普通（chat）模式；固定账号不会换号重试。';
+  if(ck.checked&&mode&&modeValue!=='chat'){
+    mode.value='chat';
+    syncTestGenDurations();
+  }
 }
 async function submitTestGen(name,force){
   const prompt=q('#tg_prompt').value.trim();
@@ -3394,10 +3413,11 @@ async function submitTestGen(name,force){
   const mode=q('#tg_mode'),count=q('#tg_count'),dlv=q('#tg_delivery'),unwm=q('#tg_unwm');
   const body={prompt,model:q('#tg_model').value,duration:Number(q('#tg_duration').value),ratio:q('#tg_ratio').value,force:!!force,execution_mode:workOnly?'work':(mode?mode.value:'auto'),video_count:Number(count?count.value:1)};
   if(dlv&&dlv.value){body.delivery_policy=dlv.value;if(dlv.value==='link_only'&&unwm)body.require_unwatermarked=!!unwm.checked;}
+  if(q('#tg_cloak')?.checked)body.browser_runtime='cloak';
   q('#tg_btn').disabled=true;
   try{
     const r=await api('/api/admin/accounts/'+encodeURIComponent(name)+'/test-generate',{method:'POST',body});
-    q('#tg_status').textContent='已提交 '+r.task_id.slice(0,12)+'…，开始生成（可能需等待）';
+    q('#tg_status').textContent='已提交 '+r.task_id.slice(0,12)+'…，开始生成（'+(r.browser_runtime==='cloak'?'本次：CloakBrowser 隔离诊断，':'')+'可能需等待）';
     q('#tg_status').style.color='var(--accent)';
     pollTestGen(r.task_id,name);
   }catch(e){
@@ -5355,7 +5375,11 @@ function taskVideoCell(t){
   const tagLine=tags?'<div style="margin-top:4px">'+tags+'</div>':'';
   const recBtn=(t.can_recover_delivery||t.quota_claim_state==='pending_reconcile')?'<div style="margin-top:4px"><button class="btn" onclick="recoverDeliveryTask(\''+esc(t.id)+'\')">'+(t.quota_claim_state==='pending_reconcile'?'完成对账':'重新取回直链')+'</button></div>':'';
   const previewBtn=t.can_admin_preview?'<div class="video-wrap"><button type="button" class="btn" onclick="previewRetainedTask(\''+esc(t.id)+'\',this)">预览原片</button></div><div class="tiny" style="margin-top:4px">参数不符 · 已保留原片</div>':'';
-  const links=t.can_admin_preview?'':videos.map((v,i)=>'<div class="video-wrap"><a href="'+esc(v.video_url)+'" target="_blank">打开'+(videos.length>1?' '+(i+1):'')+'</a><button class="btn" onclick="playVideo(&quot;'+esc(v.video_url)+'&quot;,'+(noRelay?'true':'false')+')">预览</button></div>').join('');
+  const links=t.can_admin_preview?'':videos.map((v,i)=>'<div class="video-wrap"><a href="'+esc(v.video_url)+'" target="_blank" rel="noopener noreferrer">打开'+(videos.length>1?' '+(i+1):'')+'</a>'
+    +(noRelay
+      ?'<button class="btn" onclick="playLinkOnlyTask(\''+esc(t.id)+'\',this)">预览</button></div>'
+      :'<button class="btn" onclick="playVideo(&quot;'+esc(v.video_url)+'&quot;,false)">预览</button></div>')
+  ).join('');
   return (previewBtn||(links?links+upscaleCell(t):'—'))+tagLine+sourceDetailLine(t)+recBtn;
 }
 async function previewRetainedTask(id,btn){
@@ -5365,6 +5389,20 @@ async function previewRetainedTask(id,btn){
     const r=await api('/api/admin/tasks/'+encodeURIComponent(id)+'/preview-token',{method:'POST'});
     const url=String((r&&r.preview_url)||'');
     if(!url.startsWith('/preview/'))throw new Error('服务端未返回有效的短时预览地址');
+    playVideo(url,true);
+  }catch(e){
+    if(e.message!=='unauthorized')alert(dialogText`预览失败：${e.message}`);
+  }finally{
+    if(btn){btn.disabled=false;btn.textContent=origText;}
+  }
+}
+async function playLinkOnlyTask(id,btn){
+  const origText=btn?btn.textContent:'预览';
+  if(btn){btn.disabled=true;btn.textContent='准备中…';}
+  try{
+    const r=await api('/api/admin/tasks/'+encodeURIComponent(id)+'/playback-token',{method:'POST'});
+    const url=String((r&&r.playback_url)||'');
+    if(!/^\/preview\/[A-Za-z0-9_-]+\.mp4\?relay=1$/.test(url))throw new Error('服务端未返回有效的临时播放地址');
     playVideo(url,true);
   }catch(e){
     if(e.message!=='unauthorized')alert(dialogText`预览失败：${e.message}`);
@@ -5442,7 +5480,10 @@ async function loadVideos(){
     const link=v.storage_url||v.video_url;
     const noRelay=v.delivery_policy==='link_only';
     const ops='<div class="video-wrap">'
-      +(link?'<button class="btn" style="margin-right:6px" onclick="playVideo(&quot;'+esc(link)+'&quot;,'+(noRelay?'true':'false')+')">预览</button><button class="btn" style="margin-right:6px" onclick="copyLink(&quot;'+esc(link)+'&quot;)">复制链接</button>':'')
+      +(link?(noRelay
+        ?'<button class="btn" style="margin-right:6px" onclick="playLinkOnlyTask(\''+esc(v.id)+'\',this)">预览</button>'
+        :'<button class="btn" style="margin-right:6px" onclick="playVideo(&quot;'+esc(link)+'&quot;,false)">预览</button>')
+        +'<button class="btn" style="margin-right:6px" onclick="copyLink(&quot;'+esc(link)+'&quot;)">复制链接</button>':'')
       +'<button class="btn btn-danger" onclick="delVideo(\''+v.id+'\')">删除</button></div>'+upscaleCell({...v,status:'completed'})+storageCell(v);
     return [
       `<input type="checkbox" ${selVideos.has(v.id)?'checked':''} onchange="toggleVideoSel('${v.id}',this.checked)">`,

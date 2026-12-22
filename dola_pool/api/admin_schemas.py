@@ -28,6 +28,9 @@ class TestGenRequest(BaseModel):
     allow_source_fallback: bool | None = None
     # 号处于风控/限流暂停/没绑代理等状态时，先返回提醒；确认后带 force=true 再发
     force: bool = False
+    # cloak 仅用于管理员显式发起的一次性隔离诊断（Dola 登录号、chat、无参考图）；
+    # 不是自动重试开关，也不会在失败后回退/重提。默认路径保持 Patchright。
+    browser_runtime: Literal["default", "cloak"] = "default"
 
 
 class UpdateRequest(BaseModel):
