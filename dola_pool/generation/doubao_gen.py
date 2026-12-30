@@ -163,6 +163,41 @@ def final_failure(msgs: list[dict]) -> dict | None:
     return failure
 
 
+def _rich_media_video(content: dict) -> tuple[bool, list[str]]:
+    """Read final video creations from ``rich_media_layout_block``.
+
+    Current Doubao responses can render finished videos in a rich-media
+    layout instead of ``creation_block.creations``.  The layout may also hold
+    images, and its video entry can arrive before rendering has finished.
+    Only a real video with ``status == 3`` is a deliverable result: missing or
+    pending/failed states remain non-deliverable so the caller keeps polling.
+    """
+    layout = content.get("rich_media_layout_block")
+    if not isinstance(layout, dict):
+        return False, []
+    media = layout.get("media")
+    if not isinstance(media, list):
+        return False, []
+    has_video = False
+    vids: list[str] = []
+    for item in media:
+        if not isinstance(item, dict):
+            continue
+        creation = item.get("creation")
+        if not isinstance(creation, dict):
+            continue
+        video = creation.get("video")
+        if not isinstance(video, dict):
+            continue
+        vid = video.get("vid")
+        if not isinstance(vid, str) or not vid.strip():
+            continue
+        has_video = True
+        if str(video.get("status")).strip() == "3" and vid not in vids:
+            vids.append(vid)
+    return has_video, vids
+
+
 def _messages(chain: Any) -> list[dict]:
     """/im/chain/single 回包 → 按会话序号排好的消息（只取用得到的字段）。"""
     found: dict[str, dict] = {}
@@ -203,6 +238,15 @@ def _messages(chain: Any) -> list[dict]:
                 for item in creation.get("creations") or []:
                     vid = ((item or {}).get("video") or {}).get("vid")
                     if isinstance(vid, str) and vid and vid not in vids:
+                        vids.append(vid)
+            rich_video, rich_vids = _rich_media_video(content)
+            if rich_video:
+                # The bot used the creation path even while the rich-media
+                # entry is pending.  Do not let the final summary text be
+                # mistaken for an ordinary assistant reply or an error.
+                generating = True
+                for vid in rich_vids:
+                    if vid not in vids:
                         vids.append(vid)
         try:
             index = int(raw.get("index_in_conv") or 0)
