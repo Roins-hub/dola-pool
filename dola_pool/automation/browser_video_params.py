@@ -5,7 +5,17 @@ import re
 from dola_pool.dialogue.generation_errors import PreSubmissionParameterTimeout, PreSubmissionParametersError
 
 
-PARAMS_TRIGGER = 'button[data-input-engine-actionbar-render-entry-key="video-generation-params-panel"]'
+# Dola's current lazy actionbar renderer maps both keys to its video-settings
+# control (s2-business-input-action-bar-control-renderer).  The second key is
+# returned by the current backend; the first is retained for older rollouts.
+# Do not restrict the tag: the renderer owns the element type and has changed it.
+PARAMS_TRIGGER_KEYS = (
+    "video-generation-params-panel",
+    "creation-video-generation-params-panel",
+)
+PARAMS_TRIGGER = ':is(' + ', '.join(
+    f'[data-input-engine-actionbar-render-entry-key="{key}"]' for key in PARAMS_TRIGGER_KEYS
+) + ')'
 DURATION_LABEL = re.compile(r"^\s*(\d+)\s*(?:s|sec(?:onds?)?|秒)\s*$", re.I)
 
 
@@ -150,7 +160,10 @@ async def _select_legacy(page, duration, ratio):
         raise PreSubmissionParametersError(f"旧版页面未确认 {duration} 秒，尚未提交生成")
 
 
-MODEL_BUTTON = re.compile(r"^モデル")
+# In video mode a model selector is named "モデル …" in Japanese.  The label
+# can wrap or gain a prefix after a frontend rollout, so match the semantic
+# word anywhere in the accessible name and accept the other UI languages.
+MODEL_BUTTON = re.compile(r"モデル|模型|(?<![a-z])model(?![a-z])", re.I)
 
 
 async def video_mode_ready(page, timeout_ms=10000):

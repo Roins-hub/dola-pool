@@ -166,7 +166,7 @@ from dola_pool.tasks.store import PendingTaskLimitExceeded, TaskQuotaExceeded, T
 Path(config.DOWNLOAD_DIR).mkdir(parents=True, exist_ok=True)
 Path("web").mkdir(parents=True, exist_ok=True)
 
-APP_VERSION = "2.12.2"
+APP_VERSION = "2.13.0"
 
 # 自带的 Swagger / ReDoc 关掉：/docs 用与管理面板同风格的 web/docs.html
 app = FastAPI(title="dola-pool", version=APP_VERSION, docs_url=None, redoc_url=None)
@@ -351,11 +351,15 @@ def _progress_payload(*, status: str, created_at: float | None, duration: int | 
     ahead = info["ahead"]
     running = info["running"]
     typical = max(30, int(info["typical_seconds"]))
+    typical_min = max(30, int(info.get("typical_min_seconds", typical)))
+    typical_max = max(typical_min, int(info.get("typical_max_seconds", typical)))
     workers = _global_concurrency_limit()   # 0 = 不限并发
     if status == "queued":
         # 有并发槽时按槽位折算等待；不限并发时任务之间不互相排队
         batches = (ahead // workers) + 1 if workers > 0 else 1
         eta = batches * typical
+        eta_min = batches * typical_min
+        eta_max = batches * typical_max
         message = f"排队中，预计{_eta_text(eta)}"
         if ahead:
             message += f"（前面还有 {ahead} 个任务）"
@@ -364,14 +368,18 @@ def _progress_payload(*, status: str, created_at: float | None, duration: int | 
         state = "queued"
     elif status == "processing":
         eta = typical
+        eta_min = typical_min
+        eta_max = typical_max
         message = f"生成中，预计{_eta_text(eta)}"
         state = "running"
     elif status == "completed":
         eta = 0
+        eta_min = eta_max = 0
         message = "已完成"
         state = "done"
     else:
         eta = 0
+        eta_min = eta_max = 0
         message = "生成失败"
         state = "failed"
     return {
@@ -382,6 +390,10 @@ def _progress_payload(*, status: str, created_at: float | None, duration: int | 
         "workers": workers,
         "typical_seconds": typical,
         "eta_seconds": int(eta),
+        "eta_min_seconds": int(eta_min),
+        "eta_max_seconds": int(eta_max),
+        "eta_basis": info.get("eta_basis", "fallback"),
+        "eta_sample_count": int(info.get("sample_count", 0)),
         "eta_text": _eta_text(int(eta)) if eta else "",
         "message": message,
     }
@@ -3293,6 +3305,10 @@ async def health():
         "add_jobs_running": len(_running_add_jobs()) + (1 if ADD_ACCOUNT_SEM.locked() else 0),
         "workers": workers,
         "typical_seconds": queue_info["typical_seconds"],
+        "typical_min_seconds": queue_info["typical_min_seconds"],
+        "typical_max_seconds": queue_info["typical_max_seconds"],
+        "eta_basis": queue_info["eta_basis"],
+        "sample_count": queue_info["sample_count"],
         "eta_text": _eta_text(queue_info["typical_seconds"]),
     }
     return {

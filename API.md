@@ -107,8 +107,12 @@ Dola 工作模式的单个任务可传 `"video_count": 2`、`"duration": 15`，�
     "ahead": 2,                   // 前面还有几个任务
     "running": 2,                 // 正在出片数
     "workers": 0,                 // 并发槽位；0 = 不限并发
-    "typical_seconds": 260,       // 同档位预计耗时（近 3 天实测均值，样本不足用兜底表）
-    "eta_seconds": 260,
+    "typical_seconds": 260,       // 同档位近 3 天已完成任务均值（样本不足用兜底表）
+    "eta_seconds": 260,           // 沿用原有字段；不是上游实时剩余时间或完成承诺
+    "eta_min_seconds": 210,       // 同期已完成样本的最短耗时；排队时按批次倍增
+    "eta_max_seconds": 340,       // 同期已完成样本的最长耗时；只作历史参考
+    "eta_basis": "history",       // history = 近期完成样本；fallback = 默认参考
+    "eta_sample_count": 12,       // 最近 3 天同档位已完成样本数；不是实时进度
     "eta_text": "约 4 分钟",
     "message": "排队中，预计约 4 分钟（前面还有 2 个任务）"
   }
@@ -118,11 +122,13 @@ Dola 工作模式的单个任务可传 `"video_count": 2`、`"duration": 15`，�
 - `status` 仍是权威状态字段（`queued/processing/completed/failed`），`progress` 只是**附加**信息，
   老客户端忽略它不受影响；
 - `state` 的取值把服务端的 `processing` 映射成 `running`，方便直接显示"生成中"；
+- `eta_seconds`/`eta_min_seconds`/`eta_max_seconds` 与 `message` 是估算的兼容展示值。统计只含同档位已完成任务，
+  **不包含失败尝试、换号耗时或上游实时进度**；`eta_basis=fallback` 表示样本不足，不能视为完成承诺或超时阈值；
 - `status=queued` 表示**还没拿到账号**（在等空闲账号或并发槽）；真正开始出片后才转成
   `processing`。所以不限并发时也可能短暂出现 `queued` —— 那是号被占满，不是服务端在限流；
 - 生成大文件（30 秒档）时预计耗时较长（实测 6～10 分钟），客户端**不要**用几分钟的超时把任务判失败；
   画布前端已按这个字段在视频节点上显示「排队中，预计 N 分钟」。
-- `GET /health` 也带一份队列概况：`queue: {queued, running, workers, typical_seconds, eta_text}`。
+- `GET /health` 也带一份队列概况：`queue: {queued, running, workers, typical_seconds, typical_min_seconds, typical_max_seconds, sample_count, eta_basis, eta_text}`。
 
 ---
 

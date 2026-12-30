@@ -5052,6 +5052,8 @@ function liveText(el){
   const el2=Math.max(0,serverNow()-t0);
   if(el.dataset.kind==='queue')return '排队 '+fmtDur(el2);
   if(el.dataset.kind==='run')return '已 '+fmtDur(el2);
+  if(el.dataset.kind==='total')return '总耗时 '+fmtDur(el2);
+  if(el.dataset.kind==='attempt')return '当前尝试 '+fmtDur(el2);
   if(el.dataset.kind==='eta'){
     const typ=Number(el.dataset.typ||0);if(!typ)return '';
     const left=typ-el2,lab=el.dataset.lab||'预计';
@@ -5059,6 +5061,16 @@ function liveText(el){
                  :lab+' '+fmtDur(typ)+' · 已超出 '+fmtDur(-left);
   }
   return '';
+}
+/** 历史耗时只作参考，不能再包装成即将结束的倒计时。 */
+function historyEtaText(pg){
+  if(!pg||!Number(pg.eta_seconds||pg.typical_seconds))return '';
+  const base=Number(pg.eta_seconds||pg.typical_seconds);
+  const lo=Number(pg.eta_min_seconds||base),hi=Number(pg.eta_max_seconds||base);
+  const span=hi>lo?fmtDur(lo)+'–'+fmtDur(hi):fmtDur(hi);
+  if(pg.eta_basis==='history'&&Number(pg.eta_sample_count)>0)
+    return '近 3 天 '+Number(pg.eta_sample_count)+' 次完成历史参考 '+span+'（不含失败重试）';
+  return '样本不足，默认参考 '+span+'（非承诺时间）';
 }
 function tickLive(){document.querySelectorAll('.live').forEach(el=>{const v=liveText(el);if(v&&el.textContent!==v)el.textContent=v;});}
 setInterval(tickLive,1000);
@@ -5133,26 +5145,28 @@ function recoverNote(t){
 function costCell(t){
   const c=t.created_at||0,s=t.started_at||0,f=t.finished_at||0;
   const pg=t.progress||{};
-  // 上游报了「预计等待 N 分钟」就按它倒计时，否则用近 3 天同时长的平均耗时
+  // 上游预计与历史统计都只是估算，不能当成实时剩余时间。
   const upstreamWait=Number(t.upstream_wait||0);
-  const typ=upstreamWait||Number(pg.typical_seconds||0);
   const rawSite=String(t.site||'').toLowerCase();
   const isDoubao=rawSite==='doubao'||rawSite==='豆包'
     ||(rawSite!=='dola'&&String(t.model||'').toLowerCase().startsWith('doubao-'));
-  const lab=upstreamWait?(isDoubao?'豆包 预计':'dola 预计'):'预计';
   if(t.status==='queued'){
     if(!c)return '—';
     // 排队：实时排队时长 + 预计（含前面还有几个）
-    const hint=pg.eta_text?('预计'+pg.eta_text+(pg.ahead?'（前面 '+pg.ahead+' 个）':'')):'';
+    const eta=historyEtaText(pg),hint=eta?(eta+(pg.ahead?'（前面 '+pg.ahead+' 个）':'')):'';
     return liveSpan('queue',c,0,'')+(hint?'<div class="tiny">'+esc(hint)+'</div>':'');
   }
   if(t.status==='processing'){
     if(!s)return '—';
     const s2=t.attempt_started_at||s;   // 换号后从当前号开始计
-    // 生成中：实时已用时 + 预计总时长与剩余倒计时（超出预计会提示已超出）
-    return liveSpan('run',s,0,'color:var(--info)')
-      +(typ?'<div class="tiny">'+liveSpan('eta',s2,typ,'',lab)+'</div>':'')
-      +(s2>s+1&&t.account?'<div class="tiny">当前 '+noTr(t.account)+' '+liveSpan('run',s2,0,'')+'</div>':'');
+    const eta=upstreamWait
+      ?(isDoubao?'豆包':'dola')+' 预计 '+fmtDur(upstreamWait)+'（上游估算，非实时进度）'
+      :historyEtaText(pg);
+    const attempts=Number(t.attempt||0);
+    return liveSpan('total',c,0,'color:var(--info)')
+      +(eta?'<div class="tiny">'+esc(eta)+'</div>':'')
+      +(s2>s+1&&t.account?'<div class="tiny">当前 '+noTr(t.account)+' '+liveSpan('attempt',s2,0,'')+'</div>':'')
+      +(attempts>1?'<div class="tiny">已换号 '+Math.max(0,attempts-1)+' 次 · 第 '+attempts+' 次尝试</div>':'');
   }
   if(!f)return '—';
   const total=c?f-c:0,gen=s?f-s:0,queue=(s&&c)?s-c:0;

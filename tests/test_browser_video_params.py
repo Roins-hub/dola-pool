@@ -3,8 +3,8 @@ import re
 
 import pytest
 
-from dola_pool.automation.browser_video_params import (MODEL_BUTTON, PARAMS_TRIGGER, _select_slider, duration_labels,
-                                  select_video_parameters, summary_duration)
+from dola_pool.automation.browser_video_params import (MODEL_BUTTON, PARAMS_TRIGGER, PARAMS_TRIGGER_KEYS,
+                                  _select_slider, duration_labels, select_video_parameters, summary_duration)
 from dola_pool.dialogue.generation_errors import PreSubmissionParameterTimeout, PreSubmissionParametersError
 
 
@@ -114,6 +114,27 @@ def test_seconds_are_read_from_visible_labels_not_slider_indices():
                                   'モデルDreamina Seedance 2.0高速', 'モデル\nDreamina Seedance 2.5'])
 def test_model_button_supports_wrapped_labels(label):
     assert MODEL_BUTTON.match(label)
+
+
+@pytest.mark.parametrize('label', ['Video model · Seedance 2.0', '选择视频模型', '動画モデル 2.0',
+                                  'Model: Seedance 2.5', '  MODEL high'])
+def test_model_button_supports_current_label_variants(label):
+    assert MODEL_BUTTON.search(label)
+
+
+def test_model_button_does_not_match_an_english_word_fragment():
+    assert MODEL_BUTTON.search('modeless') is None
+    assert MODEL_BUTTON.search('remodel') is None
+    assert MODEL_BUTTON.search('聊天设置') is None
+
+
+def test_params_trigger_accepts_old_and_current_renderer_keys_without_tag_lock():
+    assert set(PARAMS_TRIGGER_KEYS) == {
+        'video-generation-params-panel', 'creation-video-generation-params-panel'}
+    assert PARAMS_TRIGGER.startswith(':is(') and PARAMS_TRIGGER.endswith(')')
+    assert 'button[' not in PARAMS_TRIGGER
+    for key in PARAMS_TRIGGER_KEYS:
+        assert f'[data-input-engine-actionbar-render-entry-key="{key}"]' in PARAMS_TRIGGER
 
 
 @pytest.mark.parametrize('duration', [5, 10])

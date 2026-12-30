@@ -24,7 +24,12 @@ class Loc:
 
     def _matches(self):
         p = self.page
-        if self.selector == WORK_ACTIVE:
+        if self.selector in (WORK_ACTIVE, 'button.v4-home-active',
+                             '[role="tab"][aria-selected="true"]',
+                             'button[aria-selected="true"]',
+                             'button[aria-pressed="true"]'):
+            if self.selector != p.active_selector:
+                return 0
             active = 'ワーク' if p.tab == 'work' else 'チャット'
             return int(all(t.search(active) for t in self.texts))
         if self.selector == 'button':
@@ -55,9 +60,10 @@ class Loc:
 
 
 class Page:
-    def __init__(self, tab, entry='ready'):
+    def __init__(self, tab, entry='ready', active_selector=WORK_ACTIVE):
         self.tab, self.events, self.video_on = tab, [], False
         self.entry_ready, self.entry_late = entry == 'ready', entry == 'late'
+        self.active_selector = active_selector
 
     def buttons(self):
         # what the live page showed: the toggle, plus the composer's 「ワーク 高」 in Work mode
@@ -96,6 +102,40 @@ def test_chat_tab_is_left_alone():
     page = Page('chat')
     assert run(ui.leave_work_tab(page, 'acc150')) is False
     assert page.events == []
+
+
+@pytest.mark.parametrize('active_selector', [
+    WORK_ACTIVE, 'button.v4-home-active', '[role="tab"][aria-selected="true"]',
+    'button[aria-selected="true"]', 'button[aria-pressed="true"]',
+])
+def test_work_tab_is_switched_with_legacy_and_current_active_markers(active_selector):
+    page = Page('work', active_selector=active_selector)
+    assert run(ui.leave_work_tab(page, 'acc140')) is True
+    assert page.tab == 'chat' and page.events == [('click', 'button')]
+
+
+@pytest.mark.parametrize('active_selector', [
+    WORK_ACTIVE, 'button.v4-home-active', '[role="tab"][aria-selected="true"]',
+])
+def test_chat_tab_is_left_alone_with_legacy_and_current_active_markers(active_selector):
+    page = Page('chat', active_selector=active_selector)
+    assert run(ui.leave_work_tab(page, 'acc140')) is False
+    assert page.events == []
+
+
+def test_unmarked_home_prefers_the_visible_chat_tab_before_submission():
+    # A future style-only rollout should not silently leave the composer in Work.
+    page = Page('work', active_selector='future-unknown-marker')
+    assert run(ui.leave_work_tab(page, 'acc51')) is True
+    assert page.tab == 'chat' and page.events == [('click', 'button')]
+
+
+def test_enter_video_mode_switches_current_home_before_waiting_for_entry(monkeypatch):
+    ready_when_clicked(monkeypatch)
+    page = Page('work', active_selector='button.v4-home-active')
+    run(ui.enter_video_mode(page, 'acc140'))
+    assert page.video_on
+    assert page.events.index(('click', 'button')) < page.events.index(('video_click',))
 
 
 def test_composer_work_button_does_not_count_as_the_home_tab():
@@ -139,3 +179,78 @@ def test_entry_present_but_no_controls_keeps_the_old_reason(monkeypatch):
     monkeypatch.setattr(browser_video_params, 'video_mode_ready', never)
     with pytest.raises(PreSubmissionParametersError, match='找不到模型按钮和参数入口'):
         run(ui.enter_video_mode(Page('chat'), 'acc15'))
+
+
+class _NoopClickLoc(Loc):
+    def filter(self, has_text=None, visible=None):
+        return self
+
+    async def click(self, timeout=None):
+        self.page.events.append(('click', self.selector))
+
+
+class _StuckHome(Page):
+    def __init__(self, recover_on_reload=False):
+        super().__init__('work', active_selector='button.v4-home-active')
+        self.reloads = 0
+        self.recover_on_reload = recover_on_reload
+
+    async def goto(self, *args, **kwargs):
+        self.reloads += 1
+        self.events.append(('reload', kwargs.get('timeout')))
+        if self.recover_on_reload:
+            self.tab = 'chat'
+
+    def locator(self, selector):
+        if selector == 'button':
+            return _NoopClickLoc(self, selector)
+        if selector == ui.VIDEO_BTN:
+            return Loc(self, selector)
+        return super().locator(selector)
+
+    def get_by_text(self, text, exact=False):
+        return Loc(self, text if text in ('OK', '同意する', 'Accept All', '閉じる', 'Close') else ui.VIDEO_BTN)
+
+
+def test_stuck_work_tab_fails_fast_after_one_bounded_reload(monkeypatch):
+    ready_when_clicked(monkeypatch)
+    page = _StuckHome()
+    with pytest.raises(PreSubmissionParametersError, match='未能切换到「チャット」'):
+        run(ui.enter_video_mode(page, 'acc140'))
+    assert page.reloads == 1
+    assert ('reload', 15000) in page.events
+    assert not any(event[0] in ('wait', 'video_click') for event in page.events)
+
+
+def test_one_reload_recovers_work_tab_before_any_submission(monkeypatch):
+    ready_when_clicked(monkeypatch)
+    page = _StuckHome(recover_on_reload=True)
+    run(ui.enter_video_mode(page, 'acc140'))
+    assert page.reloads == 1 and page.video_on
+    assert page.events.index(('reload', 15000)) < page.events.index(('video_click',))
+
+
+class _FallbackLoc(Loc):
+    def filter(self, has_text=None, visible=None):
+        return self
+
+    async def click(self, timeout=None):
+        raise TimeoutError('actionability timeout')
+
+    async def evaluate(self, *args, **kwargs):
+        self.page.events.append(('fallback_click',))
+        self.page.tab = 'chat'
+
+
+class _BusyClickHome(Page):
+    def locator(self, selector):
+        if selector == 'button':
+            return _FallbackLoc(self, selector)
+        return super().locator(selector)
+
+
+def test_timed_out_click_uses_bounded_fallback_and_verifies_selection():
+    page = _BusyClickHome('work', active_selector='button.v4-home-active')
+    assert run(ui.leave_work_tab(page, 'acc140')) is True
+    assert page.tab == 'chat'
+    assert ('fallback_click',) in page.events

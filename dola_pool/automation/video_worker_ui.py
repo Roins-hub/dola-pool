@@ -243,17 +243,22 @@ async def dismiss_popups(page):
 
 
 async def ensure_login_stable(page, account: str, min_wait: int = 22,
-                              max_wait: int = 38) -> None:
+                              max_wait: int = 38, *, evidence=None,
+                              has_session: bool = False, clock=None) -> None:
     """Dola 对失效会话不会立即显示登录入口（实测约 15-25s 后才出现“ログイン”）。
 
     提交前必须等待稳定窗口：min_wait 秒内持续无登录入口、输入框就绪才算有效；
     一旦出现登录入口立即判失效，避免把“匿名普通聊天”当成视频任务提交。
     """
-    start = time.time()
+    clock = clock or time.monotonic
+    start = clock()
     clean_since = None
-    while time.time() - start < max_wait:
+    while clock() - start < max_wait:
         await page.wait_for_timeout(2000)
         raise_if_region_restricted(page, account)   # 受限页没有输入框，别等到超时误判掉登录
+        if evidence is not None and getattr(evidence, "logged_out", False):
+            raise LoginExpiredError(
+                f"{account} 登录态失效（上游明确返回未登录），请重新登录该账号")
         if await is_logged_out(page):
             raise LoginExpiredError(
                 f"{account} 登录态失效（页面出现登录入口），请重新登录该账号")
@@ -262,11 +267,17 @@ async def ensure_login_stable(page, account: str, min_wait: int = 22,
                     || document.querySelector('[contenteditable="true"]')
                     || document.querySelector('input[type="text"]'))"""
         ))
-        now = time.time()
+        now = clock()
         if has_chat:
             if clean_since is None:
                 clean_since = now
-            elif now - clean_since >= 6 and now - start >= min_wait:
+            # 只有 cookie 与第一方接口的成功登录标记同时成立才走近路。
+            # 无可信标记（包括匿名页暂时有输入框）仍走完整稳定窗口。
+            if (has_session and evidence is not None
+                    and getattr(evidence, "confirmed", False)
+                    and now - clean_since >= 1.5):
+                return
+            if now - clean_since >= 6 and now - start >= min_wait:
                 return
         else:
             clean_since = None
@@ -852,9 +863,13 @@ async def poll_conversation(account: str, page, context, conversation_id: str,
     last_shape = None
     last_wait = 0
     poll_errors = 0
+    first_poll = True
     from dola_pool.dialogue.upstream_reply import wait_seconds_from_reply
     while True:
-        await asyncio.sleep(5)
+        # 发送/确认已经花掉一段真实等待；第一轮立即读已有会话，不必再空等五秒。
+        if not first_poll:
+            await asyncio.sleep(5)
+        first_poll = False
         if time.time() > deadline:
             raise TimeoutError(
                 f"出片超时：{int(timeout)}s 内未出片（conversation_id={conversation_id}）"
@@ -1134,6 +1149,30 @@ async def type_prompt(page, prompt: str, delay: int = 40) -> None:
     await page.keyboard.type(single_line_prompt(prompt), delay=delay)
 
 
+async def _active_home_tab(page, text_pattern) -> bool:
+    """Recognize the selected home tab across old and current Dola markup.
+
+    The previous UI put data-active on the selected button.  The current
+    public home uses the ``v4-home-active`` class and no ARIA selected state.
+    Keep the semantic variants as well so a class rename is not the only
+    signal we understand.
+    """
+    for selector in (
+        "button.v4-home-active",
+        'button[data-active="true"]',
+        '[role="tab"][aria-selected="true"]',
+        'button[aria-selected="true"]',
+        'button[aria-pressed="true"]',
+    ):
+        try:
+            loc = page.locator(selector).filter(has_text=text_pattern).filter(visible=True)
+            if await loc.count():
+                return True
+        except Exception:
+            continue
+    return False
+
+
 async def leave_work_tab(page, account: str) -> bool:
     """Switch the home page from ワーク back to チャット; True when a switch was made.
 
@@ -1142,15 +1181,41 @@ async def leave_work_tab(page, account: str) -> bool:
     reload after switching showed ワーク again), so this runs before every click.
     """
     try:
-        work = page.locator('button[data-active="true"]').filter(has_text=HOME_WORK_TAB).filter(visible=True)
-        if not await work.count():
+        work_active = await _active_home_tab(page, HOME_WORK_TAB)
+        chat_active = await _active_home_tab(page, HOME_CHAT_TAB)
+        if chat_active and not work_active:
             return False
-        await page.locator("button").filter(has_text=HOME_CHAT_TAB).filter(visible=True).first.click(timeout=5000)
+        chat = page.locator("button").filter(has_text=HOME_CHAT_TAB).filter(visible=True)
+        # With a known Work selection always switch. If a future frontend
+        # removes every selection marker, try the uniquely named home Chat
+        # control rather than silently remaining in Work; this happens before
+        # any upload or submission and does not touch account identity.
+        if not work_active and not await chat.count():
+            return False
+        await chat.first.click(timeout=5000)
     except Exception as exc:
-        print(f"[{account}] 首页停在「ワーク」，切换到「チャット」失败（{type(exc).__name__}）", flush=True)
-        return False
-    print(f"[{account}] 首页停在「ワーク」，已切换到「チャット」", flush=True)
-    return True
+        # 首页可能只是主线程忙，常规动作性等待超时并不代表点击一定没有生效。
+        # 仅在提交前尝试一次有界的页面内点击，再以选中状态确认，绝不猜成功。
+        try:
+            await asyncio.wait_for(
+                chat.first.evaluate("(el) => el.click()"), timeout=3)
+        except Exception as fallback_exc:
+            print(f"[{account}] 首页切换到「チャット」失败"
+                  f"（{type(exc).__name__} / {type(fallback_exc).__name__}）", flush=True)
+            return False
+    for _ in range(4):
+        await page.wait_for_timeout(250)
+        if (await _active_home_tab(page, HOME_CHAT_TAB)
+                and not await _active_home_tab(page, HOME_WORK_TAB)):
+            print(f"[{account}] 首页已切到「チャット」", flush=True)
+            return True
+        if not await _active_home_tab(page, HOME_WORK_TAB):
+            # 未来标记改名时无法证明已选中，但原来的 Work 标记已经消失。
+            # 后续以真实视频入口和参数栏作为最终就绪判据。
+            print(f"[{account}] 已点击首页「チャット」，等待入口就绪", flush=True)
+            return True
+    print(f"[{account}] 已点击首页「チャット」，但页面仍停在「ワーク」", flush=True)
+    return False
 
 
 async def wait_for_video_entry(page, timeout_ms: int) -> bool:
@@ -1170,8 +1235,29 @@ async def enter_video_mode(page, account: str) -> None:
     """Click 動画を作成 and confirm the video actionbar rendered (at most two clicks)."""
     from dola_pool.automation.browser_video_params import video_mode_ready
     from dola_pool.dialogue.generation_errors import PreSubmissionParametersError
+    reloaded = False
     for click in range(2):
         await leave_work_tab(page, account)
+        if await _active_home_tab(page, HOME_WORK_TAB):
+            # 之前会在这里等入口 30s + 15s，再报一个误导性的“没点到”。
+            # 尚未上传或提交：只刷新一次（15s 上限），仍失败就明确、快速退出。
+            if not reloaded:
+                reloaded = True
+                print(f"[{account}] 首页切换未生效，尚未提交，刷新首页重试一次", flush=True)
+                try:
+                    await page.goto("https://www.dola.com/chat", timeout=15000,
+                                    wait_until="domcontentloaded")
+                    await page.wait_for_timeout(1000)
+                    await dismiss_popups(page)
+                    await leave_work_tab(page, account)
+                except Exception as exc:
+                    raise PreSubmissionParametersError(
+                        f"页面仍停在「ワーク」，刷新首页失败（{type(exc).__name__}），"
+                        "尚未上传参考图或提交生成") from exc
+            if await _active_home_tab(page, HOME_WORK_TAB):
+                raise PreSubmissionParametersError(
+                    "页面仍停在「ワーク」且未能切换到「チャット」，"
+                    "尚未上传参考图或提交生成")
         entry_seen = await wait_for_video_entry(page, VIDEO_ENTRY_WAIT_MS if click == 0 else 15000)
         try:
             await page.click(VIDEO_BTN, timeout=8000)
@@ -1394,15 +1480,28 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
     """在已打开的浏览器里发送并等出片；浏览器由调用方关闭。"""
     replies = None
     page = None
+    login_evidence = None
     runtime_label = "CloakBrowser 诊断" if browser_runtime == "cloak" else "Patchright"
     try:
         emit_feedback(on_poll, progress=f"正在通过 {runtime_label} 检查登录态（首次提交）")
         page = context.pages[0] if context.pages else await context.new_page()
+        if hasattr(page, "on") and hasattr(page, "remove_listener"):
+            from dola_pool.identity.login_verification import LoginEvidence
+            login_evidence = LoginEvidence(page)
+            login_evidence.start()
         await page.goto("https://www.dola.com/chat", timeout=60000, wait_until="domcontentloaded")
-        await page.wait_for_timeout(5000)
+        # 不再先盲等五秒。后续每两秒的稳定检查会覆盖页面渲染；只有 cookie
+        # 与第一方成功登录回包同时成立时提前结束，否则保留原最长等待。
+        await page.wait_for_timeout(1500)
         raise_if_region_restricted(page, account)
         await dismiss_popups(page)
-        await ensure_login_stable(page, account)
+        cookies = await context.cookies("https://www.dola.com")
+        await ensure_login_stable(
+            page, account, evidence=login_evidence,
+            has_session=bool(cookie_value(cookies, "sessionid")))
+        if login_evidence is not None:
+            await login_evidence.close()
+            login_evidence = None
         cookies = await context.cookies("https://www.dola.com")
         ms_token, fp = cookie_value(cookies, "msToken"), cookie_value(cookies, "s_v_web_id")
         emit_feedback(on_poll, progress="登录检查完成，正在检查额度")
@@ -1424,7 +1523,7 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
             await box.evaluate("(el) => el.focus()")
         emit_feedback(on_poll, progress=f"正在输入提示词（{len(prompt)} 字，尚未提交生成）")
         await type_prompt(page, prompt)
-        await page.wait_for_timeout(600)
+        await page.wait_for_timeout(300)
         # 被 710022002 拒绝时页面会自己调退出登录，放行就真掉线（工作模式同样拦截）。
         # 只在发送前才装：发送前的掉线仍按原逻辑由 ensure_login_stable 识别。
         logouts: list[str] = []
@@ -1465,14 +1564,23 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
 
         # ---- 滑块求解（最多 3 次）----
         solved_or_absent = False
+        conv_id = ""
         for attempt in range(1, 4):
             frame = None
-            for _ in range(20):
-                await page.wait_for_timeout(1000)
+            # 以更细的间隔同时观察滑块和会话 URL；成功会话已出现就无需把
+            # 剩余固定等待走完。窗口仍为原来的 20 秒，迟到的滑块不会被跳过。
+            for _ in range(80):
+                await page.wait_for_timeout(250)
                 raise_if_rejected()
                 frame = find_captcha_frame(page)
                 if frame:
                     break
+                tail = page.url.rstrip("/").split("/")[-1]
+                if tail.isdigit():
+                    conv_id = tail
+                    break
+            if conv_id:
+                break
             if not frame:
                 solved_or_absent = True
                 break
@@ -1483,12 +1591,11 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
                 solved_or_absent = True
                 break
             print(f"[{account}] 滑块未过，等刷新重试", flush=True)
-        if not solved_or_absent:
+        if not solved_or_absent and not conv_id:
             raise RiskControlError("滑块 3 次未通过")
 
         # ---- 等真实 conversation_id（URL 从 local_x 变成数字 id）----
-        conv_id = ""
-        for _ in range(30):
+        for _ in range(30 if not conv_id else 0):
             await page.wait_for_timeout(1000)
             raise_if_rejected()
             if await is_logged_out(page):
@@ -1531,6 +1638,8 @@ async def _submit_and_poll(context, account, prompt, ratio, duration, timeout, m
                 emit_feedback(on_poll, progress=f"已保存失败现场截图：{Path(shot).name}")
         raise
     finally:
+        if login_evidence is not None:
+            await login_evidence.close()
         if replies is not None:
             await replies.close()
 

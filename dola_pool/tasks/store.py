@@ -676,22 +676,34 @@ class TaskStore:
             running = self._conn.execute(
                 "SELECT COUNT(*) FROM tasks WHERE status='processing'").fetchone()[0]
             typical = None
+            typical_min = typical_max = None
+            sample_count = 0
             if duration:
                 row = self._conn.execute(
                     "SELECT AVG(finished_at - started_at) AS avg_seconds, COUNT(*) AS n"
+                    " , MIN(finished_at - started_at) AS min_seconds,"
+                    "   MAX(finished_at - started_at) AS max_seconds"
                     " FROM tasks WHERE status='completed' AND duration=?"
                     "   AND finished_at > ? AND started_at > 0 AND finished_at > started_at",
                     (int(duration), time.time() - 3 * 86400),
                 ).fetchone()
                 if row and (row["n"] or 0) >= 3 and row["avg_seconds"]:
                     typical = float(row["avg_seconds"])
+                    typical_min = float(row["min_seconds"])
+                    typical_max = float(row["max_seconds"])
+                    sample_count = int(row["n"])
         if typical is None:
             typical = float(config.ETA_FALLBACK_SECONDS.get(
                 int(duration or 0), config.ETA_DEFAULT_SECONDS))
+            typical_min = typical_max = typical
         return {
             "ahead": int(ahead),
             "running": int(running),
             "typical_seconds": int(typical),
+            "typical_min_seconds": int(typical_min),
+            "typical_max_seconds": int(typical_max),
+            "sample_count": sample_count,
+            "eta_basis": "history" if sample_count else "fallback",
         }
 
     def stale_pending_tasks(self, *, stale_seconds: float, wait_cap_seconds: float) -> dict:
